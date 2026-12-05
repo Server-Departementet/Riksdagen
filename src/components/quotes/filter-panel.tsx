@@ -226,7 +226,7 @@ function FacetFilter({
   const allSelected = facets.length > 0 && selected.length === facets.length;
   const largest = Math.max(1, ...facets.map(facet => facet.count));
 
-  // A long list can be given twice the height, to find someone without as much scrolling
+  // A long list can be given three times the height, to find someone without as much scrolling
   const [isExpanded, setIsExpanded] = useState(false);
   const isExpandable = facets.length > COLLAPSED_ROWS;
 
@@ -253,7 +253,7 @@ function FacetFilter({
       {/* The stable gutter keeps the width identical whether or not the list scrolls */}
       <div
         id={listId}
-        className={`flex flex-col overflow-y-auto pe-1 [scrollbar-gutter:stable] ${isExpanded ? "max-h-88" : "max-h-44"}`}
+        className={`flex flex-col overflow-y-auto pe-1 [scrollbar-gutter:stable] ${isExpanded ? "max-h-132" : "max-h-44"}`}
       >
         {facets.map(({ value, count, color }) =>
           <label
