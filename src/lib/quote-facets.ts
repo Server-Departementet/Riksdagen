@@ -2,6 +2,8 @@
 export type QuoteFacet = {
   value: string;
   count: number;
+  /** The person's display colour, for values that belong to a minister. */
+  color?: string;
 };
 
 /**
