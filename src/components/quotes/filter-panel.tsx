@@ -28,6 +28,9 @@ import { encodeFacetSelection } from "@/lib/quote-facets";
 
 const sameMembers = (a: string[], b: string[]) => a.length === b.length && a.every(value => b.includes(value));
 
+/** How many rows of a facet list fit before it scrolls (max-h-44 over 1.75rem rows). */
+const COLLAPSED_ROWS = 6;
+
 const sectionTitle = "w-auto text-left text-xs font-semibold uppercase tracking-wider text-muted-foreground";
 
 export function FilterPanel({
@@ -219,8 +222,13 @@ function FacetFilter({
   selected: string[];
   setSelected: React.Dispatch<React.SetStateAction<string[]>>;
 }) {
+  const listId = useId();
   const allSelected = facets.length > 0 && selected.length === facets.length;
   const largest = Math.max(1, ...facets.map(facet => facet.count));
+
+  // A long list can be given twice the height, to find someone without as much scrolling
+  const [isExpanded, setIsExpanded] = useState(false);
+  const isExpandable = facets.length > COLLAPSED_ROWS;
 
   return (
     <fieldset className="w-full min-w-0">
@@ -243,7 +251,10 @@ function FacetFilter({
       </div>
 
       {/* The stable gutter keeps the width identical whether or not the list scrolls */}
-      <div className="flex max-h-44 flex-col overflow-y-auto pe-1 [scrollbar-gutter:stable]">
+      <div
+        id={listId}
+        className={`flex flex-col overflow-y-auto pe-1 [scrollbar-gutter:stable] ${isExpanded ? "max-h-88" : "max-h-44"}`}
+      >
         {facets.map(({ value, count, color }) =>
           <label
             key={`filter-${title}-${value}`}
@@ -281,6 +292,17 @@ function FacetFilter({
           <span className="text-sm text-muted-foreground font-normal">Inga träffar</span>
         )}
       </div>
+
+      {isExpandable && <button
+        type="button"
+        aria-expanded={isExpanded}
+        aria-controls={listId}
+        onClick={() => setIsExpanded(expanded => !expanded)}
+        className="mt-1 flex w-full items-center justify-center gap-x-1 rounded-sm py-0.5 text-xs text-muted-foreground font-normal hover:bg-gray-100 hover:text-foreground"
+      >
+        {isExpanded ? "Visa färre" : "Visa fler"}
+        <ChevronDownIcon className={`size-3.5 transition-transform ${isExpanded ? "rotate-180" : ""}`} />
+      </button>}
     </fieldset>
   );
 }
