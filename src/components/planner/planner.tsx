@@ -23,6 +23,9 @@ import { NorthField, SunInfo } from "@/components/planner/north";
 import { ListingField, ListingInfo } from "@/components/planner/listing";
 import { briefText, listingMeta, today } from "@/lib/planner/listing";
 import { compassPoint } from "@/lib/planner/compass";
+import { lightPatches } from "@/lib/planner/sun";
+import type { SunSim } from "@/components/planner/sun";
+import { SunCard, startSim, useSunView } from "@/components/planner/sun";
 import { DoorFields } from "@/components/planner/door-fields";
 import { FurnitureDialog } from "@/components/planner/furniture-dialog";
 import { IkeaDialog } from "@/components/planner/ikea-dialog";
@@ -86,6 +89,7 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
   const [scaleLine, setScaleLine] = useState<Line | null>(null);
   const [scaleAreas, setScaleAreas] = useState<Rect[]>([]);
   const [is3d, setIs3d] = useState(false);
+  const [sunSim, setSunSim] = useState<SunSim>(startSim);
   const [view3, setView3] = useState<View3d>({ yaw: -35, pitch: 48, zoom: 1, px: 0, py: 0, wallH: 130 });
   const [opts, setOpts] = useState<ViewOptions>({ snap: true, dims: true, gaps: true, overlay: false, overlayOpacity: 55, multi: false, sun: true, passages: false });
   const [cropFile, setCropFile] = useState<File | null>(null);
@@ -652,6 +656,10 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
   const walls = plan?.walls, windows = plan?.windows, doors = plan?.doors;
   const drawnArea = useMemo(() => (walls && windows ? enclosedArea({ ...emptyPlan(), walls, windows, ...(doors ? { doors } : {}) }) : null), [walls, windows, doors]);
   const drawnText = drawnArea === null ? "" : `Ritad golvyta ca ${areaText(drawnArea / 10_000)}`;
+  // The simulated sun: where it stands when the simulation is on (and not while the flat is being drawn), and the floor it lights in 3D.
+  const sunView = useSunView(plan, sunSim);
+  const sunPos = sunView && sunSim.on && !drawing ? sunView.pos : null;
+  const sunPatches = useMemo(() => (plan && sunPos && is3d ? lightPatches(plan, sunPos) : []), [plan, sunPos, is3d]);
   // One line each for the folded sections: what is filled in, and what is switched on.
   const flatSummary = plan
     ? [plan.area !== undefined && areaText(plan.area), briefText(listingMeta(plan).listing, todayIso, true), plan.bearing !== undefined && `${compassPoint(plan.bearing)} uppåt`].filter(Boolean).join(" · ") || FLAT_UNKNOWN
@@ -956,6 +964,9 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
           </>}
         </Card>}
 
+        {plan && <SunCard plan={plan} sim={sunSim} setSim={setSunSim} view={sunView} editable={mine} turned={is3d ? view3.yaw : 0}
+          onPlace={(place) => { editor.checkpoint(); editor.setPlan({ ...plan, place }, true); }} />}
+
         {plan && <PlanComments planId={currentId} />}
 
         {plan && mine && <div className="max-md:hidden"><Card title="Hjälp" fold="help" defaultOpen={false} summary="tangenter och regler">
@@ -975,8 +986,8 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
           ? <>
             <Stage key={currentId} planId={currentId} plan={plan} readOnly={!mine} mode={mode} tool={tool} hidden={is3d}
               sel={sel} onSelect={setSelIds} staticSel={staticSel} onSelectStatic={setStaticSel} opts={opts} editor={editor}
-              scaleLine={scaleLine} onScaleLine={setScaleLine} scaleAreas={scaleAreas} onScaleAreas={setScaleAreas} unpackable={missing} onUnpack={unpack} svgRef={stage2d} />
-            {is3d && <Stage3d plan={plan} view={view3} setView={setView3} sel={sel} svgRef={stage3d} />}
+              scaleLine={scaleLine} onScaleLine={setScaleLine} scaleAreas={scaleAreas} onScaleAreas={setScaleAreas} unpackable={missing} onUnpack={unpack} svgRef={stage2d} sun={sunPos} />
+            {is3d && <Stage3d plan={plan} view={view3} setView={setView3} sel={sel} svgRef={stage3d} light={sunPatches} />}
           </>
           : <div className="absolute inset-0 flex items-center justify-center bg-gray-100 text-gray-600 font-normal p-6 text-center">
             {currentId ? SYNC_TEXT[sync] : "Välj eller skapa en planlösning."}

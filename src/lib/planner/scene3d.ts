@@ -32,6 +32,8 @@ export type Face = {
 };
 export type Scene = {
   floor: string;
+  /** Patches of sunlit floor, drawn on the floor under everything else */
+  light: string[];
   /** Faces and labels in drawing order */
   parts: ({ kind: "face" } & Face | { kind: "label"; x: number; y: number; text: string })[];
   /** Everything drawn, before zoom and pan */
@@ -188,7 +190,7 @@ function boxes(plan: PlanData, wallH: number): Box3[] {
   return out;
 }
 
-export function buildScene(plan: PlanData, view: View3d, selected: ReadonlySet<string>): Scene {
+export function buildScene(plan: PlanData, view: View3d, selected: ReadonlySet<string>, light: { x: number; y: number }[][] = []): Scene {
   const yaw = (view.yaw * Math.PI) / 180, pitch = (view.pitch * Math.PI) / 180;
   const cos = Math.cos(yaw), sin = Math.sin(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch);
   const flat = flatBox(plan), centreX = flat.x + flat.w / 2, centreY = flat.y + flat.h / 2;
@@ -232,6 +234,7 @@ export function buildScene(plan: PlanData, view: View3d, selected: ReadonlySet<s
   const pts = (q: Point[]) => { seen.push(...q); return q.map((p) => p.map((v) => v.toFixed(1)).join(",")).join(" "); };
   const scene: Scene = {
     floor: pts((floorOutline(plan).length ? floorOutline(plan) : [{ x: flat.x, y: flat.y }, { x: flat.x + flat.w, y: flat.y }, { x: flat.x + flat.w, y: flat.y + flat.h }, { x: flat.x, y: flat.y + flat.h }]).map((c) => P(c.x, c.y, 0))),
+    light: light.map((q) => q.map((c) => P(c.x, c.y, 0).map((v) => v.toFixed(1)).join(",")).join(" ")),
     parts: [], frame: { minX: 0, maxX: 0, minY: 0, maxY: 0 },
   };
   /**

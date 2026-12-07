@@ -16,6 +16,8 @@ import type { StaticElement, StaticKind, StaticRef } from "@/lib/planner/edit";
 import { findStatic, patchStatic } from "@/lib/planner/edit";
 import { imageUrl } from "@/lib/planner/client-store";
 import { NorthArrow, WindowFacings } from "@/components/planner/north";
+import { SunLight } from "@/components/planner/sun";
+import type { SunPos } from "@/lib/planner/sun";
 import { PassageBands } from "@/components/planner/passages";
 
 export type Mode = "furnish" | "draw";
@@ -59,7 +61,7 @@ const straight = (ax: number, ay: number, x: number, y: number) => (Math.abs(x -
 
 export function Stage(
   {
-    planId, plan, readOnly, mode, tool, hidden, sel, onSelect, staticSel, onSelectStatic, opts, editor, scaleLine, onScaleLine, scaleAreas, onScaleAreas, unpackable, onUnpack, svgRef,
+    planId, plan, readOnly, mode, tool, hidden, sel, onSelect, staticSel, onSelectStatic, opts, editor, scaleLine, onScaleLine, scaleAreas, onScaleAreas, unpackable, onUnpack, svgRef, sun,
   }: {
     planId: string;
     plan: PlanData;
@@ -74,6 +76,8 @@ export function Stage(
     onSelectStatic: (ref: StaticRef | null) => void;
     opts: ViewOptions;
     editor: Editor;
+    /** Where the simulated sun stands, when the simulation is on: its light is laid on the floor */
+    sun?: SunPos | null;
     /** The known distance marked on the image, waiting for its real length */
     scaleLine: Line | null;
     onScaleLine: (line: Line | null) => void;
@@ -498,6 +502,7 @@ export function Stage(
             <ItemShape key={it.id} item={it} parked={!inFlat(plan, it)} movable={!readOnly} />
           ))}
         </g>
+        {sun && <SunLight plan={plan} pos={sun} />}
 
         {/* Everything that is about editing rather than the plan: left out of exports */}
         <g data-noexport="" style={{ pointerEvents: "none" }}>

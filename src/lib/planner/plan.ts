@@ -143,6 +143,8 @@ export type PlanData = {
    * clockwise from up. Left out when nobody has said which way north is: nothing about the sun is shown then.
    */
   bearing?: number;
+  /** Where on earth the flat lies, for the sun simulation: latitude and longitude in degrees. Left out, the planner assumes Uppsala. */
+  place?: Place;
   /** The facts of the housing listing the flat came from (rent, deadline, link…), see listing.ts. Left out when none is known. */
   listing?: Listing;
 };
@@ -201,6 +203,16 @@ export const MIN_AREA = 1;
 export const MAX_AREA = 2000;
 /** An area in m² as Swedes write it: "38 m²", "38,5 m²". */
 export const areaText = (m2: number) => `${m2.toLocaleString("sv-SE", { maximumFractionDigits: 1 })} m²`;
+
+export type Place = { lat: number; lon: number };
+
+/** Coordinates to two decimals (about a kilometre), or nothing when they are no place on earth. */
+export function sanitizePlace(input: unknown): Place | undefined {
+  if (!input || typeof input !== "object") return undefined;
+  const { lat, lon } = input as Record<string, unknown>;
+  if (typeof lat !== "number" || typeof lon !== "number" || !(Math.abs(lat) <= 90) || !(Math.abs(lon) <= 180)) return undefined;
+  return { lat: Math.round(lat * 100) / 100, lon: Math.round(lon * 100) / 100 };
+}
 
 /** PlanData.bearing is a whole number of degrees from 0 to this. */
 export const MAX_BEARING = 359;
@@ -351,6 +363,8 @@ export function sanitizePlan(input: unknown): PlanData {
   if (typeof src.area === "number" && src.area >= MIN_AREA && src.area <= MAX_AREA) plan.area = Math.round(src.area * 10) / 10;
   // 360 is north again. Anything else out of range is no compass bearing, so the direction stays unknown.
   if (typeof src.bearing === "number" && src.bearing >= 0 && src.bearing <= 360) plan.bearing = Math.round(src.bearing) % 360;
+  const place = sanitizePlace(src.place);
+  if (place) plan.place = place;
   const listing = sanitizeListing(src.listing);
   if (listing) plan.listing = listing;
   return plan;

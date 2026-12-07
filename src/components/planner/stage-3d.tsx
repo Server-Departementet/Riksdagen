@@ -10,12 +10,14 @@ import { PALETTE } from "@/components/planner/stage";
 
 /** The crude 3D view: drag to turn, scroll or pinch to zoom, Shift-drag to pan. */
 export function Stage3d(
-  { plan, view, setView, sel, svgRef }: {
+  { plan, view, setView, sel, svgRef, light }: {
     plan: PlanData;
     view: View3d;
     setView: Dispatch<SetStateAction<View3d>>;
     sel: ReadonlySet<string>;
     svgRef: RefObject<SVGSVGElement | null>;
+    /** Patches of floor the simulated sun lights, in plan coordinates */
+    light?: { x: number; y: number }[][];
   },
 ) {
   const [aspect, setAspect] = useState(1.4);
@@ -39,7 +41,7 @@ export function Stage3d(
     return () => { observer.disconnect(); svg.removeEventListener("wheel", onWheel); };
   }, [svgRef, setView]);
 
-  const scene = buildScene(plan, view, sel);
+  const scene = buildScene(plan, view, sel, light);
   const box = sceneViewBox(scene, view, aspect);
 
   function onPointerDown(evt: ReactPointerEvent<SVGSVGElement>) {
@@ -79,6 +81,7 @@ export function Stage3d(
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerEnd} onPointerCancel={onPointerEnd}
       >
         <polygon points={scene.floor} fill="#f6f1e7" stroke="#f6f1e7" strokeWidth={1} />
+        {scene.light.map((points, i) => <polygon key={i} points={points} fill="#ffc21a" fillOpacity={0.7} />)}
         {scene.parts.map((p, i) => (p.kind === "face"
           ? <polygon key={i} points={p.points} fill={p.fill} fillOpacity={p.alpha} strokeLinejoin="round"
             stroke={p.picked ? PALETTE.accent : p.edge ?? "rgba(0,0,0,.28)"} strokeWidth={p.picked ? 2 : 0.7} />
