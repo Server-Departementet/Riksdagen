@@ -50,11 +50,12 @@ const SYNC_TEXT: Record<Sync, string> = {
   offline: "Ingen kontakt med servern – sparat i den här webbläsaren", error: "Kunde inte hämta planlösningen",
 };
 
-const TOOLS: readonly (readonly [Tool, string])[] = [["select", "Markera"], ["wall", "Vägg"], ["window", "Fönster"], ["door", "Dörr"], ["fixture", "Fast inredning"], ["dim", "Mått"], ["label", "Text"]];
+const TOOLS: readonly (readonly [Tool, string])[] = [["select", "Markera"], ["wall", "Vägg"], ["slant", "Sned vägg"], ["window", "Fönster"], ["door", "Dörr"], ["fixture", "Fast inredning"], ["dim", "Mått"], ["label", "Text"]];
 const TOOL_HELP: Record<Tool, string> = {
   select: "Klicka på något för att markera det. Dra för att flytta, dra i hörnen för att ändra storlek.",
   wall: "Dra ut en rektangel över varje väggbit på ritningen.",
-  window: "Dra över väggen där fönstret sitter. Fönstret läggs in i väggen.",
+  slant: "Dra längs mitten av en vägg som går snett, från ena änden till den andra. Håll Shift för jämna 15°. Tjockleken ändrar du efteråt.",
+  window: "Dra över väggen där fönstret sitter. Fönstret läggs in i väggen, också i en sned vägg.",
   door: "Dra över dörröppningen i väggen, från gångjärnssidan och ut åt det håll dörren slår upp. Dörren läggs in i väggen; möbler i dess väg får en varning.",
   fixture: "Dra ut det som sitter fast: köksbänk, garderober, kyl och frys. Möbler kan inte ställas där.",
   dim: "Dra mellan två punkter för att sätta ut ett mått.",
@@ -796,7 +797,24 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
                 ))}
               </div>
             </>}
-            {"x1" in picked && <>
+            {staticSel.kind === "slants" && "t" in picked && (() => {
+              const sl = picked, win = sl.window, len = Math.hypot(sl.x2 - sl.x1, sl.y2 - sl.y1);
+              // The angle as a builder would say it: how far the wall leans from the plan's horizontal, 0–90°.
+              const lean = Math.abs((Math.atan2(sl.y2 - sl.y1, sl.x2 - sl.x1) * 180) / Math.PI) % 180, angle = Math.round(Math.min(lean, 180 - lean));
+              return <>
+                <p className="text-sm text-gray-600 font-normal">{win ? "Fönster i sned vägg" : "Sned vägg"}: {Math.round(len)} cm lång, {angle}° mot vågrätt. Dra i ändpunkterna för att ändra den.</p>
+                <div className="grid grid-cols-2 gap-2">
+                  <NumField label="Väggtjocklek (cm)" value={sl.t} min={1} max={200} onStart={editor.checkpoint} onChange={(t) => editor.setPlan(patchStatic(plan, staticSel, { t }), true)} />
+                  {win && <>
+                    <NumField label="Höjd (cm)" value={win.head - win.sill} min={1} max={400 - win.sill} onStart={editor.checkpoint}
+                      onChange={(v) => editor.setPlan(patchStatic(plan, staticSel, { window: { sill: win.sill, head: win.sill + v } }), true)} />
+                    <NumField label="Bröstning, över golv (cm)" value={win.sill} min={0} max={Math.min(300, 400 - (win.head - win.sill))} onStart={editor.checkpoint}
+                      onChange={(sill) => editor.setPlan(patchStatic(plan, staticSel, { window: { sill, head: sill + (win.head - win.sill) } }), true)} />
+                  </>}
+                </div>
+              </>;
+            })()}
+            {"x1" in picked && !("t" in picked) && <>
               <TextField label={`Text (tomt visar längden, ${dimLength(picked)} cm)`} value={picked.text} maxLength={40} onStart={editor.checkpoint} onChange={(text) => editor.setPlan(patchStatic(plan, staticSel, { text }), true)} />
               <Check label="Texten på andra sidan linjen" checked={picked.flip} onChange={(flip) => change((p) => patchStatic(p, staticSel, { flip }))} />
               <DimScaleForm key={`${picked.id}:${picked.x1},${picked.y1},${picked.x2},${picked.y2}`} dim={picked} onApply={(cm, m) => applyDimLength(picked.id, cm, m)} />

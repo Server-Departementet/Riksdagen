@@ -12,6 +12,7 @@ is a thin printer around a function of the same name.
     python3 planmeasure.py scan     IMG --rows 700,720 --cols 300   raw dark runs along single lines
     python3 planmeasure.py scalebar IMG x0 y0 x1 y1 [--cm 500]      a scale bar's length and ticks
     python3 planmeasure.py modules  IMG x0 y0 x1 y1 --axis y [--cm 60]   equal repeated units
+    python3 planmeasure.py slant    IMG x0 y0 x1 y1         a wall running at an angle: its line, thickness, openings
     python3 planmeasure.py crop     IMG x0 y0 x1 y1 [-o FILE]       enlarged crop with a pixel grid
     python3 planmeasure.py build    SPEC.json [-o plan.json]        spec -> plan.json + checks + overlay
     python3 planmeasure.py check    IMG plan.json                   the numeric checks alone
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sys
 from statistics import median
@@ -359,6 +361,175 @@ def scalebar(plan: Plan, box, cm: float | None = None) -> dict | None:
 # ---------------------------------------------------------------- survey
 
 
+# ---------------------------------------------------------------- slanted walls
+
+
+def _best_line(points: list[tuple[float, float]], slopes: list[float]) -> tuple[float, float, int] | None:
+    """
+    The line v = a*u + b, with `a` one of `slopes`, that the most points lie within a pixel of, as
+    (a, b, how many). Every slope is tried against every point, so nothing depends on which points
+    happen to be picked: the same box gives the same line, and a few thousand stray edges (text,
+    floor hatching, other walls) cannot outvote a face that shows in nearly every row.
+    """
+    if len(points) < 8:
+        return None
+    best = None
+    for a in slopes:
+        bins: dict[int, int] = {}
+        for u, v in points:
+            k = int((v - a * u) // 1)
+            bins[k] = bins.get(k, 0) + 1
+        for k, n in bins.items():
+            n2 = n + bins.get(k + 1, 0)  # a face rarely sits squarely in one bin
+            if best is None or n2 > best[2]:
+                best = (a, k + 1.0, n2)
+    return best
+
+
+def _lean_slopes() -> list[float]:
+    """Slopes from 3 to 46 degrees either way, in steps fine enough that a 600 px wall stays within a pixel of one of them."""
+    return [sign * (0.052 + 0.0025 * i) for i in range(400) for sign in (1, -1)]
+
+
+def slant(plan: Plan, box, axis: str | None = None) -> dict | None:
+    """
+    The wall running at an angle through a box: the two lines its faces follow, its thickness, and the
+    stretches along it where it is solid wall and where it is open (a window, or a doorway).
+
+    Scans rows for a wall steeper than 45 degrees ("rows": its faces are x = a*y + b) and columns for a
+    flatter one ("cols": y = a*x + b); with no axis given it tries both and keeps the better fit. All
+    coordinates are continuous picture pixels: a dark run from pixel 12 to 15 has its faces at 12.0 and
+    16.0, and row 40 is the stretch 40.0-41.0. That is what the spec's "slants" take.
+    """
+    x0, y0, x1, y1 = plan.box(box)
+
+    def attempt(rows: bool) -> dict | None:
+        lines_, lo, hi, u0, u1 = (plan.rows, x0, x1, y0, y1) if rows else (plan.cols, y0, y1, x0, x1)
+        found = {u: runs(lines_[u], lo, hi) for u in range(u0, u1 + 1)}
+        starts = [(u + 0.5, float(s)) for u, rs in found.items() for s, _ in rs]
+        ends = [(u + 0.5, float(e + 1)) for u, rs in found.items() for _, e in rs]
+        # A face must lean, by 3 degrees or more: an upright wall's edge in the same box would otherwise win
+        # every time, and a wall that leans less than that is drawn as a rectangle anyway.
+        first = _best_line(starts, _lean_slopes())
+        if first is None:
+            return None
+        # The other face runs alongside at the same slope, a wall's thickness away: far enough to be a wall
+        # and not the other edge of the same line.
+        beyond = [(u, v) for u, v in ends if 4 <= v - first[0] * u - first[1] <= 150]
+        second = _best_line(beyond, [first[0]])
+        if second is None:
+            return None
+        a, b1, b2 = first[0], first[1], second[1]
+        # Settle the slope on both faces together, then put each face where its own edges are.
+        for _ in range(3):
+            near1 = [(u, v) for u, v in starts if abs(v - a * u - b1) <= 1.5]
+            near2 = [(u, v) for u, v in ends if abs(v - a * u - b2) <= 1.5]
+            if len(near1) < 8 or len(near2) < 8:
+                return None
+            num = den = 0.0
+            for group in (near1, near2):
+                mu, mv = sum(u for u, _ in group) / len(group), sum(v for _, v in group) / len(group)
+                num += sum((u - mu) * (v - mv) for u, v in group)
+                den += sum((u - mu) ** 2 for u, _ in group)
+            if den <= 0:
+                return None
+            a = num / den
+            b1, b2 = median(v - a * u for u, v in near1), median(v - a * u for u, v in near2)
+        first, second = (a, b1, len(near1)), (a, b2, len(near2))
+        # Per row (or column), how much of the wall is there: 2 when it is solid at both faces, 1 at one face
+        # only, 0 at neither. A wall ends square to its own line, so across a leaning wall one face stops some
+        # rows before the other; the stretch of 1s between a solid part and an open part is that cut, and the
+        # end of the piece, on the centre line, is in the middle of it.
+        deep = max(3.0, (b2 - b1) / 3)
+        code = {}
+        for u, rs in found.items():
+            f1, f2 = a * (u + 0.5) + b1, a * (u + 0.5) + b2
+            left = any(abs(s - f1) <= 1.5 and e + 1 - s >= deep for s, e in rs) or any(s < f1 - 1.5 and e + 1 >= f1 + deep for s, e in rs)
+            right = any(abs(e + 1 - f2) <= 1.5 and e + 1 - s >= deep for s, e in rs) or any(e + 1 > f2 + 1.5 and s <= f2 - deep for s, e in rs)
+            code[u] = int(left) + int(right)
+        full = [u for u, c in code.items() if c == 2]
+        if len(full) < 6:
+            return None
+        lo_u, hi_u = min(full), max(full)
+        kinds = [{2: "wall", 0: "open", 1: None}[code.get(u, 0)] for u in range(lo_u, hi_u + 1)]
+        i = 0
+        while i < len(kinds):
+            if kinds[i] is not None:
+                i += 1
+                continue
+            j = i
+            while j < len(kinds) and kinds[j] is None:
+                j += 1
+            before, after = kinds[i - 1], kinds[j] if j < len(kinds) else kinds[i - 1]
+            half = i + (j - i + 1) // 2
+            kinds[i:half] = [before] * (half - i)
+            kinds[half:j] = [after] * (j - half)
+            i = j
+        pieces, start = [], 0
+        for i in range(1, len(kinds) + 1):
+            if i == len(kinds) or kinds[i] != kinds[start]:
+                pieces.append([kinds[start], lo_u + start, lo_u + i - 1])
+                start = i
+        # A row or two that breaks rank is noise in the picture, not a 2 cm window.
+        merged: list[list] = []
+        for piece in pieces:
+            short = piece[2] - piece[1] + 1 < 4
+            if merged and (short or merged[-1][0] == piece[0]):
+                merged[-1][2] = piece[2]
+            else:
+                merged.append(piece)
+        walls = full
+        mid = (b1 + b2) / 2
+
+        def at(u: float) -> tuple[float, float]:
+            v = a * u + mid
+            return (round(v, 1), round(u, 1)) if rows else (round(u, 1), round(v, 1))
+
+        return {
+            "axis": "rows" if rows else "cols", "a": a, "b1": b1, "b2": b2, "t": (b2 - b1) / (1 + a * a) ** 0.5,
+            "fit": (first[2] + second[2]) / max(1, 2 * (u1 - u0 + 1)), "span": (min(walls), max(walls)),
+            "pieces": [{"kind": k, "from": at(u_from), "to": at(u_to + 1), "len": (u_to + 1 - u_from) * (1 + a * a) ** 0.5} for k, u_from, u_to in merged],
+        }
+
+    tries = [attempt(True)] if axis == "rows" else [attempt(False)] if axis == "cols" else [attempt(True), attempt(False)]
+    good = [t for t in tries if t]
+    return max(good, key=lambda t: t["fit"]) if good else None
+
+
+def _slant_corners(s: dict) -> list[tuple[float, float]]:
+    """The four corners of a slant (x1, y1, x2, y2, t), in the units it is given in."""
+    dx, dy = s["x2"] - s["x1"], s["y2"] - s["y1"]
+    length = (dx * dx + dy * dy) ** 0.5 or 1.0
+    nx, ny = -dy / length * s["t"] / 2, dx / length * s["t"] / 2
+    return [(s["x1"] - nx, s["y1"] - ny), (s["x2"] - nx, s["y2"] - ny), (s["x2"] + nx, s["y2"] + ny), (s["x1"] + nx, s["y1"] + ny)]
+
+
+def _slant_steps(s: dict, step: float = 5.0) -> list[dict]:
+    """A slant as a staircase of upright boxes that cover it, for the code that fills between rectangles."""
+    c = _slant_corners(s)
+    flat = abs(s["x2"] - s["x1"]) >= abs(s["y2"] - s["y1"])
+    pts = [(x, y) if flat else (y, x) for x, y in c]
+    lo, hi = min(p[0] for p in pts), max(p[0] for p in pts)
+    count = max(1, int(-(-(hi - lo) // step)))
+
+    def cross(v: float) -> list[float]:
+        out = []
+        for i, (pa, pb) in enumerate(pts):
+            qa, qb = pts[(i + 1) % 4]
+            if (pa - v) * (qa - v) <= 0 and pa != qa:
+                out.append(pb + (v - pa) / (qa - pa) * (qb - pb))
+        return out
+
+    boxes = []
+    for k in range(count):
+        a0, a1 = lo + (hi - lo) * k / count, lo + (hi - lo) * (k + 1) / count
+        bs = cross(a0) + cross(a1) + [pb for pa, pb in pts if a0 <= pa <= a1]
+        if bs:
+            b0, b1 = min(bs), max(bs)
+            boxes.append({"x": a0, "y": b0, "w": a1 - a0, "h": b1 - b0, "step": True} if flat else {"x": b0, "y": a0, "w": b1 - b0, "h": a1 - a0, "step": True})
+    return boxes
+
+
 def _clusters(bars: list[dict], reach: int) -> list[dict]:
     """Bars that lie within `reach` pixels of each other, as groups with a bounding box."""
     parent = list(range(len(bars)))
@@ -471,8 +642,8 @@ def render(plan: Plan, box=None, grid: bool = True, max_px: int = LOOK_PX, max_z
 # ---------------------------------------------------------------- build
 
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
-LIMITS = {"walls": 300, "windows": 60, "fixtures": 100, "doors": 100, "dims": 100, "labels": 100}
-PREFIX = {"walls": "w", "windows": "f", "fixtures": "x", "doors": "o", "dims": "d", "labels": "l"}
+LIMITS = {"walls": 300, "windows": 60, "fixtures": 100, "doors": 100, "slants": 200, "dims": 100, "labels": 100}
+PREFIX = {"walls": "w", "windows": "f", "fixtures": "x", "doors": "o", "slants": "s", "dims": "d", "labels": "l"}
 
 
 class SpecError(Exception):
@@ -499,6 +670,9 @@ def build(spec: dict, image_size: tuple[int, int] | None = None) -> dict:
       "fixtures": [[x0, y0, x1, y1, "label", height, lift?], ...]
       "doors":    [[x0, y0, x1, y1, hinge?, swing?], ...] the opening in the wall line; hinge "start" | "end",
                                                           swing "neg" | "pos" | "none" (defaults "start", "none")
+      "slants":   [[x1, y1, x2, y2, t], ...]              a wall at an angle: the two ends of its centre line and its
+                  [[x1, y1, x2, y2, t, sill, head], ...]  thickness, as `slant` prints them; with sill and head, a window
+                                                          in such a wall. Always continuous pixels (or cm), never inclusive.
       "dims":     [[x1, y1, x2, y2, "text"?, flip?], ...] points; horizontal or vertical
       "labels":   [[x, y, "text"], ...]
       "extra":    {...}          anything else for `data`, in plan cm; copied as is, unchecked
@@ -617,6 +791,29 @@ def build(spec: dict, image_size: tuple[int, int] | None = None) -> dict:
         if hinge not in ("start", "end") or swing not in ("neg", "pos", "none"):
             raise SpecError(f'{what}: hinge must be "start" or "end" and swing "neg", "pos" or "none"')
         doors.append({"id": next_id("doors"), **r, "hinge": hinge, "swing": swing})
+    # Slanted walls and the windows in them: points on the centre line, so plain continuous coordinates.
+    slants = []
+    for i, e in enumerate(entries("slants")):
+        what = f"slants[{i}]"
+        if not isinstance(e, list) or len(e) not in (5, 7):
+            raise SpecError(f"{what}: needs [x1, y1, x2, y2, t], plus sill and head for a window, got {e!r}")
+        vals = [_num(v, what) for v in e]
+        scale = k if unit("slants") == "px" else 1.0
+        (ax, ay), (bx, by) = ((vals[0] - ox) * k, (vals[1] - oy) * k) if unit("slants") == "px" else (vals[0], vals[1]), ((vals[2] - ox) * k, (vals[3] - oy) * k) if unit("slants") == "px" else (vals[2], vals[3])
+        t = round(vals[4] * scale, 1)
+        if max(abs(v) for v in (ax, ay, bx, by)) > 20000:
+            raise SpecError(f"{what}: lies outside +-20000 cm")
+        if ((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5 < 1:
+            raise SpecError(f"{what}: is shorter than 1 cm")
+        if not 1 <= t <= 200:
+            raise SpecError(f"{what}: thickness comes out {t} cm; must be 1-200")
+        entry = {"id": next_id("slants"), "x1": round(ax, 1), "y1": round(ay, 1), "x2": round(bx, 1), "y2": round(by, 1), "t": t}
+        if len(e) == 7:
+            sill, head = round(vals[5]), round(vals[6])
+            if not 0 <= sill <= 300 or head > 400 or head <= sill:
+                raise SpecError(f"{what}: sill {sill} must be 0-300 and head {head} above it, at most 400")
+            entry["window"] = {"sill": sill, "head": head}
+        slants.append(entry)
     data["fixtures"] = []
     for i, e in enumerate(entries("fixtures")):
         r, what = rect("fixtures", i, e), f"fixtures[{i}]"
@@ -655,11 +852,11 @@ def build(spec: dict, image_size: tuple[int, int] | None = None) -> dict:
     extra = spec.get("extra", {})
     if not isinstance(extra, dict):
         raise SpecError("extra must be an object")
-    clash = sorted(set(extra) & (set(data) | {"area", "doors"}))
+    clash = sorted(set(extra) & (set(data) | {"area", "doors", "slants"}))
     if clash:
         raise SpecError(f"extra may not replace {', '.join(clash)}")
     ordered = {"v": 1, **({"area": data["area"]} if "area" in data else {}), **{key: data[key] for key in ("image", "walls", "windows", "fixtures")}, **({"doors": doors} if doors else {}),
-               **{key: data[key] for key in ("dims", "labels", "items")}, **extra}
+               **({"slants": slants} if slants else {}), **{key: data[key] for key in ("dims", "labels", "items")}, **extra}
     return {"format": "riksdagen-planlosning", "name": name.strip(), "data": ordered}
 
 
@@ -689,8 +886,8 @@ def rule_errors(doc) -> list[str]:
         out.append("items: must be empty")
     for key, limit in LIMITS.items():
         entries = data.get(key)
-        if entries is None and key == "doors":
-            continue  # the one list a plan may leave out
+        if entries is None and key in ("doors", "slants"):
+            continue  # the lists a plan may leave out
         if not isinstance(entries, list):
             out.append(f"{key}: missing")
             continue
@@ -707,7 +904,7 @@ def rule_errors(doc) -> list[str]:
             elif e["id"] in seen:
                 out.append(f"{what}: id {e['id']} is used twice")
             seen.add(e.get("id") if isinstance(e.get("id"), str) else None)
-            fields = ("x1", "y1", "x2", "y2") if key == "dims" else ("x", "y") if key == "labels" else ("x", "y", "w", "h")
+            fields = ("x1", "y1", "x2", "y2") if key in ("dims", "slants") else ("x", "y") if key == "labels" else ("x", "y", "w", "h")
             if not all(num(e.get(f)) and abs(e[f]) <= 20000 for f in fields):
                 out.append(f"{what}: {'/'.join(fields)} must be numbers within +-20000")
                 continue
@@ -717,6 +914,14 @@ def rule_errors(doc) -> list[str]:
                 sill, head = e.get("sill"), e.get("head")
                 if not (num(sill) and num(head) and 0 <= sill <= 300 and sill < head <= 400):
                     out.append(f"{what}: needs sill 0-300 and head above it, at most 400")
+            if key == "slants":
+                if ((e["x2"] - e["x1"]) ** 2 + (e["y2"] - e["y1"]) ** 2) ** 0.5 < 1:
+                    out.append(f"{what}: is shorter than 1 cm")
+                if not (num(e.get("t")) and 1 <= e["t"] <= 200):
+                    out.append(f"{what}: t (thickness) must be 1-200")
+                win = e.get("window")
+                if win is not None and not (isinstance(win, dict) and num(win.get("sill")) and num(win.get("head")) and 0 <= win["sill"] <= 300 and win["sill"] < win["head"] <= 400):
+                    out.append(f"{what}: window needs sill 0-300 and head above it, at most 400")
             if key == "doors" and (e.get("hinge") not in ("start", "end") or e.get("swing") not in ("neg", "pos", "none")):
                 out.append(f'{what}: hinge must be "start" or "end" and swing "neg", "pos" or "none"')
             if key == "fixtures":
@@ -762,12 +967,14 @@ def floor_area(doc: dict) -> dict | None:
     Returns {floor, with_inner_walls}, or None when the outline is not closed.
     """
     data = doc["data"]
-    solid = [r for r in data["walls"] + data["windows"]]
+    solid = [r for r in data["walls"] + data["windows"]] + [box for sl in data.get("slants", []) for box in _slant_steps(sl)]
     if not solid:
         return None
     seals = []
     for i, a in enumerate(solid):
         for b in solid[i + 1:]:
+            if a.get("step") and b.get("step"):
+                continue
             ox, oy = _overlap(a, b)
             if oy > 0 and oy <= 60 and -130 <= ox < 0:  # side by side, a gap in x
                 x = min(a["x"] + a["w"], b["x"] + b["w"])
@@ -902,6 +1109,8 @@ def check(plan: Plan, doc: dict) -> dict:
 
     # Long straight ink inside the plan that nothing covers.
     shapes = [_px_rect(r, k, ox, oy) for r in data["walls"] + data["windows"] + data["fixtures"]]
+    # A slanted wall shows up here as short upright and level runs along its faces; its staircase covers them.
+    shapes += [_px_rect(b, k, ox, oy) for sl in data.get("slants", []) for b in _slant_steps(sl, 3 * k)]
     if shapes:
         bx0, by0 = min(s[0] for s in shapes) - 4, min(s[1] for s in shapes) - 4
         bx1, by1 = max(s[2] for s in shapes) + 4, max(s[3] for s in shapes) + 4
@@ -929,6 +1138,20 @@ def check(plan: Plan, doc: dict) -> dict:
         res["uncovered_share"] = bare / total if total else 0.0
         res["uncovered"].sort(key=lambda u: -(u["t"] * u["len"]))
         res["thin"] = found["thin"]
+    # Slanted walls: the share of each that lies on ink, sampled across it. Windows are mostly paper and not judged.
+    res["slants"] = []
+    for sl in data.get("slants", []):
+        length = ((sl["x2"] - sl["x1"]) ** 2 + (sl["y2"] - sl["y1"]) ** 2) ** 0.5
+        ux, uy = (sl["x2"] - sl["x1"]) / length, (sl["y2"] - sl["y1"]) / length
+        dark = total = 0
+        for i in range(max(2, round(length / k))):
+            for j in range(max(1, round(sl["t"] / k))):
+                along, across = (i + 0.5) * k, (j + 0.5) * k - sl["t"] / 2
+                px_, py_ = int((sl["x1"] + ux * along - uy * across) / k + ox), int((sl["y1"] + uy * along + ux * across) / k + oy)
+                if 0 <= px_ < plan.w and 0 <= py_ < plan.h:
+                    total += 1
+                    dark += plan.rows[py_][px_]
+        res["slants"].append({"id": sl["id"], "window": bool(sl.get("window")), "cm": round(length), "t": sl["t"], "fill": dark / total if total else 0.0})
     area = floor_area(doc)
     res["area"] = area
     res["stated_area"] = data.get("area")
@@ -940,9 +1163,13 @@ def overlay(plan: Plan, doc: dict, max_px: int = LOOK_PX) -> Image.Image:
     data = doc["data"]
     k, ox, oy = _to_px(doc)
     shapes = [(_px_rect(r, k, ox, oy), kind) for kind in ("walls", "windows", "fixtures") for r in data[kind]]
-    if shapes:
+    # Slanted walls only widen the frame here; they are painted as the polygons they are below.
+    frame = shapes + [(_px_rect(b, k, ox, oy), "") for sl in data.get("slants", []) for b in _slant_steps(sl, 50)]
+    if frame:
+        shapes_, shapes = shapes, frame
         pad = max(12, round(40 / k))
         box = (min(s[0][0] for s in shapes) - pad, min(s[0][1] for s in shapes) - pad, max(s[0][2] for s in shapes) + pad, max(s[0][3] for s in shapes) + pad)
+        shapes = shapes_
     else:
         box = None
     base, zoom, (bx, by) = render(plan, box, grid=True, max_px=max_px, max_zoom=4.0)
@@ -952,6 +1179,10 @@ def overlay(plan: Plan, doc: dict, max_px: int = LOOK_PX) -> Image.Image:
     for (x0, y0, x1, y1), kind in shapes:
         xy = [(x0 - bx) * zoom, (y0 - by) * zoom, (x1 + 1 - bx) * zoom - 1, (y1 + 1 - by) * zoom - 1]
         d.rectangle(xy, fill=colour[kind] + (105,), outline=colour[kind] + (255,), width=1)
+    for sl in data.get("slants", []):
+        kind = "windows" if sl.get("window") else "walls"
+        poly = [((x / k + ox - bx) * zoom, (y / k + oy - by) * zoom) for x, y in _slant_corners(sl)]
+        d.polygon(poly, fill=colour[kind] + (105,), outline=colour[kind] + (255,))
     for dim in data["dims"]:
         p = [((dim[a] / k + ox - bx) * zoom, (dim[b] / k + oy - by) * zoom) for a, b in (("x1", "y1"), ("x2", "y2"))]
         d.line(p, fill=(240, 140, 0, 230), width=2)
@@ -1011,6 +1242,10 @@ def print_check(res: dict, k: float) -> bool:
     print("  id    px x0,y0,x1,y1        fill edge clear_cm")
     for w in res["walls"]:
         print(f"  {w['id']:<5} {','.join(str(v) for v in w['px']):<21} {w['fill']:.2f} {w['edge']:.2f} {w['clear']}")
+    if res.get("slants"):
+        print(f"slanted: {len(res['slants'])} (fill is the share lying on ink; a wall well under the upright walls' fill is off its line)")
+        for sl in res["slants"]:
+            print(f"  {sl['id']:<5} {'window' if sl['window'] else 'wall':<6} {sl['cm']} cm long, {sl['t']} thick, fill {sl['fill']:.2f}")
     for name, title in (("bad_walls", "WALLS TO FIX"), ("fixtures", "FIXTURES TO FIX"), ("windows", "WINDOWS TO FIX")):
         if res[name]:
             ok = False
@@ -1087,6 +1322,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--axis", choices=["x", "y"], required=True, help="the direction the row of units runs in")
     p.add_argument("--cm", type=float, default=60.0)
     p.add_argument("--share", type=float, default=0.7)
+    p = cmd("slant", "a wall running at an angle through a box: its line, thickness, and solid and open stretches", box=4)
+    p.add_argument("--axis", choices=["rows", "cols"], help="scan rows (a wall steeper than 45 degrees) or columns; default: whichever fits better")
     p = cmd("crop", "an enlarged crop with a labelled pixel grid, to look at", box=4)
     p.add_argument("-o", "--out", default="crop.png")
     p = cmd("build", "spec.json -> plan.json, then the checks and overlay.png", image=False)
@@ -1117,13 +1354,13 @@ def main(argv: list[str] | None = None) -> int:
         data = doc["data"]
         if spec.get("extra"):
             print(f"copied into data unchecked: {', '.join(spec['extra'])}")
-        print(f"wrote {a.out}: {len(data['walls'])} walls, {len(data['windows'])} windows, {len(data['fixtures'])} fixtures, {len(data.get('doors', []))} doors, {len(data['dims'])} dims, {len(data['labels'])} labels; {data['image']['cmPerPx']} cm/px")
+        print(f"wrote {a.out}: {len(data['walls'])} walls, {len(data['windows'])} windows, {len(data['fixtures'])} fixtures, {len(data.get('doors', []))} doors, {len(data.get('slants', []))} slanted, {len(data['dims'])} dims, {len(data['labels'])} labels; {data['image']['cmPerPx']} cm/px")
         plan = Plan(spec["image"], a.threshold)
         ok = print_check(check(plan, doc), data["image"]["cmPerPx"])
         if a.overlay:
             pic = overlay(plan, doc)
             pic.save(a.overlay)
-            print(f"overlay: {a.overlay} ({pic.size[0]}x{pic.size[1]}); walls red, windows blue, fixtures green, dims orange, origin purple cross")
+            print(f"overlay: {a.overlay} ({pic.size[0]}x{pic.size[1]}); walls red (slanted ones too), windows blue, fixtures green, dims orange, origin purple cross")
         return 0 if ok else 1
 
     plan = Plan(a.image, a.threshold)
@@ -1190,6 +1427,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{m['count']} equal units of {_f(m['unit'])} px; at {a.cm:g} cm each: {m['cm_per_px']:.4f} cm/px")
         else:
             print("no two equal units here: move or widen the box, or lower --share")
+    elif a.cmd == "slant":
+        f = slant(plan, box, a.axis)
+        if not f:
+            print("no slanted wall found in the box: it needs both faces of one leaning wall, over most of the box (try a tighter box, or --axis)")
+            return 1
+        u, v = ("y", "x") if f["axis"] == "rows" else ("x", "y")
+        lean = math.degrees(math.atan(abs(f["a"])))
+        print(f"slanted wall, scanned by {f['axis']} {u}={f['span'][0]}-{f['span'][1]}: faces {v} = {f['a']:.4f}*{u} + {f['b1']:.1f} and + {f['b2']:.1f}")
+        print(f"  leans {lean:.1f} degrees from {'vertical' if f['axis'] == 'rows' else 'horizontal'}; thickness {f['t']:.1f} px across; {f['fit']:.0%} of the {f['axis']} show a face")
+        print('pieces along its centre line, continuous px (for the spec\'s "slants": x1 y1 x2 y2, then t; add sill and head for a window):')
+        for piece in f["pieces"]:
+            note = "" if piece["kind"] == "wall" else "   <- a window, or a doorway: look"
+            print(f"  {piece['kind']:<5} {piece['from'][0]} {piece['from'][1]} {piece['to'][0]} {piece['to'][1]}  t={f['t']:.1f}  {piece['len']:.0f} px long{note}")
     elif a.cmd == "crop":
         pic, zoom, _ = render(plan, box, grid=True)
         pic.save(a.out)

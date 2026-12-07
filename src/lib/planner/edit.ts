@@ -1,4 +1,4 @@
-import type { Dim, Door, Fixture, Item, Label, PlanData, PlanWindow, Wall } from "@/lib/planner/plan";
+import type { Dim, Door, Fixture, Item, Label, PlanData, PlanWindow, Slant, Wall } from "@/lib/planner/plan";
 import { COLORS, clamp, dropLoneGroups, uid } from "@/lib/planner/plan";
 import { bounds, itemBox, parkBox, parkItems } from "@/lib/planner/geometry";
 
@@ -8,9 +8,9 @@ import { bounds, itemBox, parkBox, parkItems } from "@/lib/planner/geometry";
  */
 
 /** One of the drawn (non-furniture) things in a plan. */
-export type StaticKind = "walls" | "windows" | "fixtures" | "dims" | "labels" | "doors";
+export type StaticKind = "walls" | "windows" | "fixtures" | "dims" | "labels" | "doors" | "slants";
 export type StaticRef = { kind: StaticKind; id: string };
-export type StaticElement = Wall | PlanWindow | Fixture | Dim | Label | Door;
+export type StaticElement = Wall | PlanWindow | Fixture | Dim | Label | Door | Slant;
 
 const withItems = (plan: PlanData, items: Item[]): PlanData => {
   const copy = items.map((i) => ({ ...i }));
@@ -108,11 +108,12 @@ export function removeStatic(plan: PlanData, ref: StaticRef): PlanData {
     case "dims": return { ...plan, dims: plan.dims.filter((e) => e.id !== ref.id) };
     case "labels": return { ...plan, labels: plan.labels.filter((e) => e.id !== ref.id) };
     case "doors": return { ...plan, doors: (plan.doors ?? []).filter((e) => e.id !== ref.id) };
+    case "slants": return { ...plan, slants: (plan.slants ?? []).filter((e) => e.id !== ref.id) };
   }
 }
 
 /** Change fields of one drawn thing. Fields the thing doesn't have are the caller's mistake and simply ride along unused. */
-export function patchStatic(plan: PlanData, ref: StaticRef, patch: Partial<Wall & PlanWindow & Fixture & Dim & Label & Door>): PlanData {
+export function patchStatic(plan: PlanData, ref: StaticRef, patch: Partial<Wall & PlanWindow & Fixture & Dim & Label & Door & Slant>): PlanData {
   const { id: _id, ...rest } = patch;
   const apply = <T extends { id: string }>(list: T[]): T[] => list.map((e) => (e.id === ref.id ? { ...e, ...rest } : e));
   switch (ref.kind) {
@@ -122,6 +123,7 @@ export function patchStatic(plan: PlanData, ref: StaticRef, patch: Partial<Wall 
     case "dims": return { ...plan, dims: apply(plan.dims) };
     case "labels": return { ...plan, labels: apply(plan.labels) };
     case "doors": return { ...plan, doors: apply(plan.doors ?? []) };
+    case "slants": return { ...plan, slants: apply(plan.slants ?? []) };
   }
 }
 

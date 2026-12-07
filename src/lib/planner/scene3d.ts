@@ -1,6 +1,7 @@
 import type { PlanData, Rect } from "@/lib/planner/plan";
 import { DOOR_HEIGHT } from "@/lib/planner/doors";
-import { backStrip, flatBox, inFlat, itemBox, stacking } from "@/lib/planner/geometry";
+import { backStrip, flatBox, floorOutline, inFlat, itemBox, stacking } from "@/lib/planner/geometry";
+import { slantCorners, slantLength, solidStretches } from "@/lib/planner/slants";
 
 /*
  * The crude 3D view: everything is an upright box (or, drawn inside one, an upright cylinder). The camera is orthographic,
@@ -14,6 +15,13 @@ type Box3 = Rect & {
   z0: number; z1: number; color: string; top?: string; alpha?: number; id?: string; label?: string;
   /** Drawn as the elliptical cylinder inscribed in the box. It is still ordered as the box. */
   round?: boolean;
+  /**
+   * Drawn as the upright prism over this outline, for a stretch of a slanted wall: four corners in plan
+   * centimetres, the first and third edges being the wall's two faces. Still ordered as the box around it.
+   * `ends` says which of the other two edges (the cuts across the wall) are the wall's real ends, to be drawn.
+   */
+  quad?: { x: number; y: number }[];
+  ends?: [boolean, boolean];
 };
 type Point = [number, number];
 
@@ -37,6 +45,9 @@ const tint = (hex: string, k: number) => {
 
 /** Sides of the polygon a cylinder's top is drawn as; even, so that the visible half of the side is a whole number of strips. */
 const CYLINDER_SEGMENTS = 48;
+
+/** A slanted wall is drawn and ordered in stretches no longer than this, in cm, so that each sits in a small box of its own. */
+const SLANT_STRETCH = 25;
 
 /** What is left of a box once another is cut out of it: up to four boxes, none overlapping. */
 function subtract(r: Rect, cut: Rect): Rect[] {
@@ -106,6 +117,31 @@ function boxes(plan: PlanData, wallH: number): Box3[] {
   // A door in a gap between walls: only the wall above it, once the walls are drawn taller than the door.
   for (const d of doors) {
     for (const part of without(d, [...walls, ...plan.windows])) wall(part, d.head, wallH);
+  }
+  // Slanted walls, in short stretches: each is ordered by the small box around it and drawn as the slanted prism it is.
+  for (const s of plan.slants ?? []) {
+    // A wall is cut open where a window lies in it; a window is one stretch, its whole length.
+    const stretches: [number, number][] = s.window ? [[0, slantLength(s)]] : solidStretches(s, plan.slants ?? []);
+    // A window in a slanted wall is a parapet, thin glass and a lintel, like any other.
+    const layers: { z0: number; z1: number; glass?: boolean }[] = s.window
+      ? [{ z0: 0, z1: Math.min(s.window.sill, wallH) }, { z0: s.window.head, z1: wallH }, { z0: s.window.sill, z1: Math.min(s.window.head, wallH), glass: true }]
+      : [{ z0: 0, z1: wallH }];
+    for (const layer of layers) {
+      if (layer.z1 <= layer.z0) continue;
+      const body = layer.glass ? { ...s, t: Math.min(6, s.t) } : s;
+      for (const [from, to] of stretches) {
+        // Glass stays in one piece: see-through stretches would show every joint between them.
+        const count = layer.glass ? 1 : Math.max(1, Math.ceil((to - from) / SLANT_STRETCH));
+        for (let k = 0; k < count; k++) {
+          const quad = slantCorners(body, from + ((to - from) * k) / count, from + ((to - from) * (k + 1)) / count);
+          const xs = quad.map((q) => q.x), ys = quad.map((q) => q.y), x = Math.min(...xs), y = Math.min(...ys);
+          out.push({
+            x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y, z0: layer.z0, z1: layer.z1, quad, ends: [k === 0, k === count - 1],
+            ...(layer.glass ? { color: "#8fcdf0", alpha: 0.5 } : { color: "#d9d2c5", top: "#3a3733" }),
+          });
+        }
+      }
+    }
   }
   // Fittings drawn a little into a wall give way to it, for the same reason the walls are pulled apart.
   for (const f of plan.fixtures) {
@@ -195,7 +231,7 @@ export function buildScene(plan: PlanData, view: View3d, selected: ReadonlySet<s
   const seen: Point[] = [];
   const pts = (q: Point[]) => { seen.push(...q); return q.map((p) => p.map((v) => v.toFixed(1)).join(",")).join(" "); };
   const scene: Scene = {
-    floor: pts([P(flat.x, flat.y, 0), P(flat.x + flat.w, flat.y, 0), P(flat.x + flat.w, flat.y + flat.h, 0), P(flat.x, flat.y + flat.h, 0)]),
+    floor: pts((floorOutline(plan).length ? floorOutline(plan) : [{ x: flat.x, y: flat.y }, { x: flat.x + flat.w, y: flat.y }, { x: flat.x + flat.w, y: flat.y + flat.h }, { x: flat.x, y: flat.y + flat.h }]).map((c) => P(c.x, c.y, 0))),
     parts: [], frame: { minX: 0, maxX: 0, minY: 0, maxY: 0 },
   };
   /**
@@ -218,6 +254,27 @@ export function buildScene(plan: PlanData, view: View3d, selected: ReadonlySet<s
     faces.push({ points: pts(steps(CYLINDER_SEGMENTS).map((k) => at(k, b.z1))), fill: b.top ?? b.color, picked });
     return faces;
   };
+  /**
+   * A stretch of a slanted wall: the faces that look towards the camera, shaded by the way they face like a
+   * cylinder's strips, then the top. The cuts between two stretches of one wall are left out.
+   */
+  const prism = (b: Box3, quad: { x: number; y: number }[], picked: boolean): Face[] => {
+    const faces: Face[] = [], alpha = b.alpha ? { alpha: b.alpha } : {};
+    // Which way round the outline runs decides which side of an edge is outside.
+    const turn = quad.reduce((sum, p, i) => { const q = quad[(i + 1) % quad.length] as { x: number; y: number }; return sum + p.x * q.y - q.x * p.y; }, 0) > 0 ? 1 : -1;
+    quad.forEach((p, i) => {
+      if (i % 2 === 1 && !b.ends?.[i === 1 ? 1 : 0]) return;
+      const q = quad[(i + 1) % quad.length] as { x: number; y: number };
+      const nx = (q.y - p.y) * turn, ny = -(q.x - p.x) * turn;
+      if (nx * cam[0] + ny * cam[1] <= 0) return; // faces away
+      const fill = tint(b.color, (0.8 * nx * nx + 0.64 * ny * ny) / (nx * nx + ny * ny));
+      // The long faces of neighbouring stretches meet edge to edge; outlining each in its own colour hides the joints.
+      faces.push({ points: pts([P(p.x, p.y, b.z0), P(q.x, q.y, b.z0), P(q.x, q.y, b.z1), P(p.x, p.y, b.z1)]), fill, edge: fill, picked, ...alpha });
+    });
+    const top = b.top ?? b.color;
+    faces.push({ points: pts(quad.map((p) => P(p.x, p.y, b.z1))), fill: top, edge: top, picked, ...alpha });
+    return faces;
+  };
   for (const i of order) {
     const b = all[i] as Box3, x0 = b.x, x1 = b.x + b.w, y0 = b.y, y1 = b.y + b.h;
     const picked = !!b.id && selected.has(b.id);
@@ -227,7 +284,8 @@ export function buildScene(plan: PlanData, view: View3d, selected: ReadonlySet<s
       [[P(x0, yf, b.z0), P(x1, yf, b.z0), P(x1, yf, b.z1), P(x0, yf, b.z1)], tint(b.color, 0.64)],
       [[P(x0, y0, b.z1), P(x1, y0, b.z1), P(x1, y1, b.z1), P(x0, y1, b.z1)], b.top ?? b.color],
     ];
-    if (b.round) for (const face of cylinder(b, picked)) scene.parts.push({ kind: "face", ...face });
+    if (b.quad) for (const face of prism(b, b.quad, picked)) scene.parts.push({ kind: "face", ...face });
+    else if (b.round) for (const face of cylinder(b, picked)) scene.parts.push({ kind: "face", ...face });
     else for (const [q, fill] of faces) scene.parts.push({ kind: "face", points: pts(q), fill, picked, ...(b.alpha ? { alpha: b.alpha } : {}) });
     if (b.label && Math.max(b.w, b.h) >= 40) {
       const [tx, ty] = P((x0 + x1) / 2, (y0 + y1) / 2, b.z1);

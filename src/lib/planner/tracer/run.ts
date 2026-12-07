@@ -35,6 +35,7 @@ const RUBRIC = `# Floor plan trace
 - Every wall line of the flat in the drawing is covered by a wall rectangle, and no wall rectangle lies across a door opening or on open floor.
 - Every kitchen unit, fridge/freezer and wardrobe drawn in the plan is a fixture that sits against its wall.
 - Every window in the drawing is a window rectangle lying in its wall.
+- A wall that runs at a clear angle to the rest of the drawing is in data.slants as straight runs along its centre line with its thickness, not as a staircase of small rectangles; a window in such a wall is a slant with "window", lying end to end with the wall pieces beside it.
 - Every doorway in the drawing is a door rectangle in data.doors filling the gap between its wall pieces, with "hinge" ("start" or "end") and "swing" ("neg" or "pos") matching the leaf and arc drawn, or "swing": "none" for a sliding door, an open doorway or a swing the drawing does not show.
 - The scale was set from a scale bar or from standard 60 cm modules, and was cross-checked against at least two of: listed area, door openings, window modules. The numbers are in the report.
 - All ids are unique within their list, and no rectangle has a width or height below 1.
@@ -277,7 +278,7 @@ async function collect(client: Anthropic, sessionId: string, planId: string, own
   }
   const rawData = file.data as Record<string, unknown>;
   const data: PlanData = sanitizePlan(rawData);
-  const dropped = (["walls", "windows", "doors", "fixtures", "dims", "labels"] as const)
+  const dropped = (["walls", "windows", "doors", "slants", "fixtures", "dims", "labels"] as const)
     .map((k) => (Array.isArray(rawData[k]) ? rawData[k].length : 0) - (data[k]?.length ?? 0)).reduce((a, b) => a + b, 0);
   stripFurniture(data);
   // The link the trace was started with is the one link we know is the listing's, so it is the one the plan gets:

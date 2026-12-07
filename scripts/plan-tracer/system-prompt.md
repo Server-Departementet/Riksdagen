@@ -43,6 +43,8 @@ Write these into `/mnt/session/outputs/`. That folder is all the planner reads.
     "walls":    [{ "id": "w1", "x": -8, "y": -43, "w": 425, "h": 43 }],
     "windows":  [{ "id": "f9", "x": 204, "y": -43, "w": 101, "h": 43, "sill": 90, "head": 210 }],
     "doors":    [{ "id": "o1", "x": 310, "y": 400, "w": 81, "h": 10, "hinge": "start", "swing": "neg" }],
+    "slants":   [{ "id": "s1", "x1": 0, "y1": -20, "x2": -118, "y2": 345, "t": 44 },
+                 { "id": "s2", "x1": -118, "y1": 345, "x2": -152, "y2": 450, "t": 44, "window": { "sill": 90, "head": 210 } }],
     "fixtures": [{ "id": "x10", "x": 0, "y": 124, "w": 60, "h": 60, "label": "K/F", "height": 185 }],
     "dims":     [{ "id": "d16", "x1": 0, "y1": -58, "x2": 408, "y2": -58, "text": "", "flip": false }],
     "labels":   [{ "id": "l25", "x": 235, "y": 110, "text": "RUM" }],
@@ -59,7 +61,13 @@ Write these into `/mnt/session/outputs/`. That folder is all the planner reads.
 
 Conventions for `plan.json`:
 
-- **Centimetres everywhere.** Every shape is an axis-aligned rectangle.
+- **Centimetres everywhere.** Every shape is an axis-aligned rectangle, except slanted walls.
+- **Slanted walls** (`slants`) are for a wall that really runs at an angle, more than a few degrees off the
+  drawing's lines, as the outer wall of a wedge-shaped flat does. Each is one straight run: the two ends of
+  its centre line and its thickness `t`. Split it where a window sits, and give the window stretch as a
+  slant of its own with `"window": { "sill", "head" }`, end to end with the wall pieces on either side.
+  A doorway in a slanted wall is a gap between two runs. Let a slanted wall run a little into the walls it
+  meets rather than stop short of them. Never build a slanted wall out of a staircase of small rectangles.
 - **Orientation:** keep the drawing as it is. The planner lays the picture under the plan and
   cannot turn it, so your plan must line up with the picture as given.
 - **Origin** is the inner corner of the main room at the left end of its top wall (normally the
@@ -128,6 +136,8 @@ The planner's parser silently drops anything that breaks these rules, so keep to
   `height` 1–400.
 - `label` is at most 30 characters, a dim's `text` and a label's `text` at most 40.
 - At most 300 walls, 60 windows, 100 fixtures, 100 dims, 100 labels.
+- At most 200 slants, windows included. Each is at least 1 cm long, with `t` from 1 to 200; a window's
+  `sill` and `head` follow the same limits as an upright window's.
 - At most 100 doors. A door's `hinge` is exactly `"start"` or `"end"` and its `swing` exactly
   `"neg"`, `"pos"` or `"none"`; a door with any other `swing` is read as one that does not swing.
 - `area` is a number from 1 to 2000 (m², not cm² and not a string). It is kept to one decimal.
@@ -250,8 +260,15 @@ crops are normal, six are not.
 For each door, also note which jamb the drawn leaf is attached to (the hinge end) and on which
 side of the wall its arc lies.
 
-Walls that are slightly slanted or stepped become the nearest rectangle. Note it if the error
+Walls that are a degree or two off, or stepped, become the nearest rectangle. Note it if the error
 is more than a few centimetres.
+
+**A wall that really runs at an angle** is measured with its own command. Lay a box around that
+wall alone, generous across it and reaching just short of the walls it meets at either end, and
+run `$T slant $IMG x0 y0 x1 y1`. It fits the wall's two faces and prints the wall as pieces along
+its centre line, in continuous pixels: `wall` where it is solid, `open` where the faces are there
+but the wall between them is not. An `open` piece is normally a window; look at a crop only if it
+could be a doorway. The lines go into the spec's `slants` as printed, with the thickness `t`.
 
 ### 3. Work out the scale
 
@@ -292,6 +309,7 @@ conversion to centimetres, the rounding, the id numbering and every parser rule:
   "windows":  [[246, 168, 349, 183, 70, 210]],
   "fixtures": [[205, 431, 238, 464, "K/F", 195]],
   "doors":    [[262, 540, 307, 545, "start", "neg"]],
+  "slants":   [[601.7, 124, 593.6, 149, 20.5], [593.6, 149, 578.4, 196, 20.5, 90, 210]],
   "dims":     [[205, 176, 410, 176], [400, 184, 400, 443, "", true]],
   "labels":   [[300, 270, "RUM"]]
 }
@@ -301,7 +319,9 @@ conversion to centimetres, the rounding, the id numbering and every parser rule:
   after the left wall's last dark column, the row after the top wall's last dark row.
 - A wall is `[x0, y0, x1, y1]`; a window adds `sill, head` (90 and 210 when left out); a
   fixture adds `"label", height`; a door is its opening in the wall line and adds `hinge, swing`
-  (`"start"` and `"none"` when left out); a dim is two points and optionally `"text", flip`; a label is
+  (`"start"` and `"none"` when left out); a slant is the two ends of its centre line and its
+  thickness, exactly as `slant` prints them (continuous pixels, not inclusive ones), and adds
+  `sill, head` when it is a window; a dim is two points and optionally `"text", flip`; a label is
   a point and its text. Leave `area` out when no total is stated.
 - Lists may be given in centimetres instead, as `[x, y, w, h, ...]` and points in plan
   centimetres, with `"units": "cm"`, or per list: `"units": {"dims": "cm"}`. Dims are often

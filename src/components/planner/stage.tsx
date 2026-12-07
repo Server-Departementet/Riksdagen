@@ -2,13 +2,14 @@
 
 import type { PointerEvent as ReactPointerEvent, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
-import type { Dim, Door, Fixture, Item, Label, PlanData, PlanWindow, Rect } from "@/lib/planner/plan";
+import type { Dim, Door, Fixture, Item, Label, PlanData, PlanWindow, Rect, Slant } from "@/lib/planner/plan";
 import { DEFAULT_HEAD, DEFAULT_SILL, areaText, clamp, uid } from "@/lib/planner/plan";
 import type { Guide } from "@/lib/planner/geometry";
 import { blockedDoors, blocksDoor } from "@/lib/planner/geometry";
 import { doorPath, doorSwing, drawnDoor } from "@/lib/planner/doors";
+import { slantCorners, slantEnd, slantLength, slantRects, slantSnapPoints, slantWallAt, snapToPoints, usualThickness, windowInSlant } from "@/lib/planner/slants";
 import {
-  backStrip, bounds, dimLength, drawingBox, fitWindowToWall, flatBox, gaps, groupOf, imageRect, inFlat, isHit, itemBox, obstacles,
+  backStrip, bounds, dimLength, drawingBox, fitWindowToWall, floorOutline, gaps, groupOf, imageRect, inFlat, isHit, itemBox, obstacles,
   parkBox, rectFrom, snapBox, snapPoint, snapTolerance, stacking,
 } from "@/lib/planner/geometry";
 import type { StaticElement, StaticKind, StaticRef } from "@/lib/planner/edit";
@@ -18,7 +19,7 @@ import { NorthArrow, WindowFacings } from "@/components/planner/north";
 import { PassageBands } from "@/components/planner/passages";
 
 export type Mode = "furnish" | "draw";
-export type Tool = "select" | "wall" | "window" | "door" | "fixture" | "dim" | "label" | "scale" | "area";
+export type Tool = "select" | "wall" | "slant" | "window" | "door" | "fixture" | "dim" | "label" | "scale" | "area";
 export type Line = { x1: number; y1: number; x2: number; y2: number };
 export type ViewOptions = { snap: boolean; dims: boolean; gaps: boolean; overlay: boolean; overlayOpacity: number; multi: boolean; sun: boolean; passages: boolean };
 
@@ -38,19 +39,20 @@ export const PALETTE = {
 } as const;
 const C = PALETTE;
 
-const STATIC_KINDS: StaticKind[] = ["walls", "windows", "fixtures", "dims", "labels", "doors"];
+const STATIC_KINDS: StaticKind[] = ["walls", "windows", "fixtures", "dims", "labels", "doors", "slants"];
 type Handle = "nw" | "ne" | "sw" | "se" | "p1" | "p2";
 type Drag =
   | { kind: "pan"; x: number; y: number; moved: boolean }
   | { kind: "items"; ids: Set<string>; start: Map<string, { x: number; y: number }>; bx: number; by: number; w: number; h: number; dx: number; dy: number; moved: boolean }
   | { kind: "move"; ref: StaticRef; start: StaticElement; px: number; py: number; moved: boolean }
   | { kind: "resize"; ref: StaticRef; start: StaticElement; handle: Handle; moved: boolean }
-  | { kind: "draw"; tool: Exclude<Tool, "select" | "scale">; ax: number; ay: number }
+  | { kind: "draw"; tool: Exclude<Tool, "select" | "scale">; ax: number; ay: number; /** The slanted wall a window is being drawn in */ wall?: Slant }
   | { kind: "scale"; ax: number; ay: number };
 type Draft = { kind: "rect"; r: Rect } | { kind: "line"; l: Line };
 
-const isDim = (el: StaticElement): el is Dim => "x1" in el;
-const isBox = (el: StaticElement): el is Exclude<StaticElement, Dim | Label> => "w" in el;
+const isSlant = (el: StaticElement): el is Slant => "t" in el;
+const isDim = (el: StaticElement): el is Dim => "x1" in el && !("t" in el);
+const isBox = (el: StaticElement): el is Exclude<StaticElement, Dim | Label | Slant> => "w" in el;
 const horizontal = (l: Line) => Math.abs(l.x2 - l.x1) >= Math.abs(l.y2 - l.y1);
 /** The end point moved onto the start point's row or column, whichever is closer. */
 const straight = (ax: number, ay: number, x: number, y: number) => (Math.abs(x - ax) >= Math.abs(y - ay) ? { x, y: ay } : { x: ax, y });
@@ -183,6 +185,14 @@ export function Stage(
   const snapTargets = (skip?: string): Rect[] => [...plan.walls, ...plan.fixtures, ...plan.windows].filter((r) => r.id !== skip);
   const snapAt = (p: { x: number; y: number }, free: boolean, skip?: string) =>
     (opts.snap && !free ? snapPoint(snapTargets(skip), p.x, p.y, tol) : { x: Math.round(p.x), y: Math.round(p.y), guides: [] });
+  /** An end of a slanted wall: onto a wall corner or another slanted wall's end when one is near, else like any other point. */
+  const slantPoint = (p: { x: number; y: number }, free: boolean, skip?: string) => {
+    if (!opts.snap || free) return { x: Math.round(p.x), y: Math.round(p.y) };
+    const near = snapToPoints(p, slantSnapPoints(plan, skip), tol);
+    if (near !== p) return near;
+    const s = snapAt(p, false);
+    return { x: s.x, y: s.y };
+  };
 
   function onPointerDown(evt: ReactPointerEvent<SVGSVGElement>) {
     pointers.current.set(evt.pointerId, { x: evt.clientX, y: evt.clientY });
@@ -213,8 +223,10 @@ export function Stage(
         return;
       }
       if (tool !== "select") {
-        const s = snapAt(p, evt.altKey);
-        drag.current = { kind: "draw", tool, ax: s.x, ay: s.y };
+        // A window started on a slanted wall is laid into that wall, wherever along it the pointer goes.
+        const wall = tool === "window" ? slantWallAt(plan, p, 3) : null;
+        const s = wall ? p : tool === "slant" ? slantPoint(p, evt.altKey) : snapAt(p, evt.altKey);
+        drag.current = { kind: "draw", tool, ax: s.x, ay: s.y, ...(wall ? { wall } : {}) };
         return;
       }
       const handle = target.closest("[data-handle]")?.getAttribute("data-handle") as Handle | null | undefined;
@@ -302,7 +314,7 @@ export function Stage(
       case "move": {
         if (!d.moved) { editor.checkpoint(); d.moved = true; }
         const dx = p.x - d.px, dy = p.y - d.py, el = d.start;
-        if (isDim(el)) {
+        if (isDim(el) || isSlant(el)) {
           const rx = Math.round(dx), ry = Math.round(dy);
           editor.setPlan(patchStatic(plan, d.ref, { x1: el.x1 + rx, y1: el.y1 + ry, x2: el.x2 + rx, y2: el.y2 + ry }), false);
         }
@@ -317,6 +329,13 @@ export function Stage(
       case "resize": {
         if (!d.moved) { editor.checkpoint(); d.moved = true; }
         const el = d.start, s = snapAt(p, evt.altKey, el.id);
+        if (isSlant(el)) {
+          // The other end stays put; Shift turns the wall onto the nearest 15°.
+          const fixed = d.handle === "p1" ? { x: el.x2, y: el.y2 } : { x: el.x1, y: el.y1 };
+          const end = slantEnd(fixed, slantPoint(p, evt.altKey, el.id), evt.shiftKey);
+          if (Math.hypot(end.x - fixed.x, end.y - fixed.y) >= 1) editor.setPlan(patchStatic(plan, d.ref, d.handle === "p1" ? { x1: end.x, y1: end.y } : { x2: end.x, y2: end.y }), false);
+          break;
+        }
         setGuides(s.guides);
         if (isDim(el)) {
           // The other end stays put; the line stays horizontal or vertical.
@@ -334,6 +353,16 @@ export function Stage(
       }
       case "draw": {
         if (d.tool === "label") break;
+        if (d.wall) {
+          const win = windowInSlant(d.wall, { x: d.ax, y: d.ay }, p);
+          setDraft(win ? { kind: "line", l: win } : null);
+          break;
+        }
+        if (d.tool === "slant") {
+          const end = slantEnd({ x: d.ax, y: d.ay }, slantPoint(p, evt.altKey), evt.shiftKey);
+          setDraft({ kind: "line", l: { x1: d.ax, y1: d.ay, x2: end.x, y2: end.y } });
+          break;
+        }
         const s = snapAt(p, evt.altKey);
         setGuides(s.guides);
         if (d.tool === "dim") {
@@ -377,6 +406,16 @@ export function Stage(
         const s = snapAt(p, evt.altKey), id = uid();
         const add = (kind: StaticKind, next: PlanData) => { editor.checkpoint(); editor.setPlan(next, true); onSelectStatic({ kind, id }); };
         if (d.tool === "label") { add("labels", { ...plan, labels: [...plan.labels, { id, x: d.ax, y: d.ay, text: "Rum" }] }); break; }
+        if (d.wall) {
+          const win = windowInSlant(d.wall, { x: d.ax, y: d.ay }, p);
+          if (win) add("slants", { ...plan, slants: [...(plan.slants ?? []), { id, ...win, window: { sill: DEFAULT_SILL, head: DEFAULT_HEAD } }] });
+          break;
+        }
+        if (d.tool === "slant") {
+          const end = slantEnd({ x: d.ax, y: d.ay }, slantPoint(p, evt.altKey), evt.shiftKey), l = { x1: d.ax, y1: d.ay, x2: end.x, y2: end.y };
+          if (slantLength(l) >= 5) add("slants", { ...plan, slants: [...(plan.slants ?? []), { id, ...l, t: usualThickness(plan) }] });
+          break;
+        }
         if (d.tool === "dim") {
           const end = straight(d.ax, d.ay, s.x, s.y), l = { x1: d.ax, y1: d.ay, x2: end.x, y2: end.y };
           if (dimLength(l) >= 5) add("dims", { ...plan, dims: [...plan.dims, { id, ...l, text: "", flip: false }] });
@@ -399,7 +438,7 @@ export function Stage(
   const stack = stacking(plan);
   const chosen = plan.items.filter((i) => sel.has(i.id));
   const chosenBox = bounds(chosen.map(itemBox));
-  const flat = flatBox(plan), park = parkBox(plan), image = imageRect(plan);
+  const park = parkBox(plan), image = imageRect(plan);
   const showPark = !readOnly || plan.items.some((i) => !inFlat(plan, i));
   const picked = drawing ? findStatic(plan, staticSel) : null;
   // The stated area goes under the whole drawing, measurements included, so it never lands on the flat. Exports
@@ -423,8 +462,10 @@ export function Stage(
       >
         {/* The plan itself */}
         <g>
-          {plan.walls.length > 0 && <rect x={flat.x} y={flat.y} width={flat.w} height={flat.h} fill={C.floor} />}
+          {(plan.walls.length > 0 || !!plan.slants?.length) && <polygon points={floorOutline(plan).map((c) => `${c.x},${c.y}`).join(" ")} fill={C.floor} />}
           {plan.walls.map((w) => <rect key={w.id} x={w.x} y={w.y} width={w.w} height={w.h} fill={C.wall} {...staticProps("walls", w.id)} />)}
+          {/* Slanted walls first, then the windows in them, so a window shows where it lies over its wall. */}
+          {[...(plan.slants ?? [])].sort((a, b) => Number(!!a.window) - Number(!!b.window)).map((sl) => <SlantShape key={sl.id} slant={sl} hit={staticProps("slants", sl.id)} />)}
           {plan.windows.map((w) => <WindowShape key={w.id} win={w} hit={staticProps("windows", w.id)} />)}
           {plan.doors?.map((d) => <DoorShape key={d.id} door={d} hit={staticProps("doors", d.id)} />)}
           {plan.fixtures.map((f) => <FixtureShape key={f.id} fixture={f} hit={staticProps("fixtures", f.id)} />)}
@@ -478,7 +519,8 @@ export function Stage(
             <rect x={chosenBox.x - 4 * px} y={chosenBox.y - 4 * px} width={chosenBox.w + 8 * px} height={chosenBox.h + 8 * px}
               fill="none" stroke={C.accent} strokeWidth={1.5 * px} strokeDasharray={`${6 * px} ${4 * px}`} />
           )}
-          {!drawing && chosenBox && opts.gaps && gaps(chosenBox, obstacles(plan, chosen)).map((g, i) => {
+          {/* A slanted wall joins in as its staircase of small boxes: near enough for a distance in whole centimetres. */}
+          {!drawing && chosenBox && opts.gaps && gaps(chosenBox, [...obstacles(plan, chosen), ...slantRects(plan, 2)]).map((g, i) => {
             const flatLine = g.y1 === g.y2, mx = (g.x1 + g.x2) / 2, my = (g.y1 + g.y2) / 2, t = 5 * px;
             return <g key={i}>
               <path fill="none" stroke={C.gap} strokeWidth={1.5 * px} d={`M${g.x1} ${g.y1}L${g.x2} ${g.y2}` + (flatLine
@@ -489,7 +531,7 @@ export function Stage(
             </g>;
           })}
           {draft?.kind === "rect" && <rect x={draft.r.x} y={draft.r.y} width={draft.r.w} height={draft.r.h} fill={C.accent} fillOpacity={0.25} stroke={C.accent} strokeWidth={1.5 * px} />}
-          {draft?.kind === "line" && <MeasureLine line={draft.l} px={px} label={tool === "dim" ? String(dimLength(draft.l)) : ""} />}
+          {draft?.kind === "line" && <MeasureLine line={draft.l} px={px} label={tool === "dim" || tool === "slant" ? String(dimLength(draft.l)) : ""} />}
           {drawing && scaleLine && <MeasureLine line={scaleLine} px={px} label="?" />}
           {drawing && tool === "area" && scaleAreas.map((r, i) => (
             <rect key={i} x={r.x} y={r.y} width={r.w} height={r.h} fill={C.gap} fillOpacity={0.3} stroke={C.gap} strokeWidth={1.5 * px} />
@@ -498,7 +540,8 @@ export function Stage(
 
         {/* Handles of the selected drawn thing */}
         {picked && tool === "select" && <g data-noexport="">
-          {isDim(picked)
+          {isSlant(picked) && <polygon points={slantCorners(picked).map((c) => `${c.x},${c.y}`).join(" ")} fill="none" stroke={C.accent} strokeWidth={2 * px} style={{ pointerEvents: "none" }} />}
+          {isDim(picked) || isSlant(picked)
             ? ([["p1", picked.x1, picked.y1], ["p2", picked.x2, picked.y2]] as const).map(([h, x, y]) => (
               <circle key={h} data-handle={h} cx={x} cy={y} r={6 * px} fill="#fff" stroke={C.accent} strokeWidth={2 * px} style={{ cursor: "pointer" }} />
             ))
@@ -533,6 +576,16 @@ export function Stage(
 }
 
 type HitProps = { "data-static"?: string; style?: { cursor: string } };
+
+/** A slanted wall, or a window in one: the same blue line along the middle as an upright window has. */
+function SlantShape({ slant: s, hit }: { slant: Slant; hit: HitProps }) {
+  const outline = slantCorners(s).map((c) => `${c.x},${c.y}`).join(" ");
+  if (!s.window) return <polygon points={outline} fill={C.wall} {...hit} />;
+  return <g {...hit}>
+    <polygon points={outline} fill="transparent" />
+    <line x1={s.x1} y1={s.y1} x2={s.x2} y2={s.y2} stroke={C.win} strokeWidth={clamp(s.t * 0.45, 3, 9)} />
+  </g>;
+}
 
 function WindowShape({ win, hit }: { win: PlanWindow; hit: HitProps }) {
   const along = win.w >= win.h, thick = clamp((along ? win.h : win.w) * 0.45, 3, 9);

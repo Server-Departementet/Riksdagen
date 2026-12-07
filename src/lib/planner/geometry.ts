@@ -1,6 +1,7 @@
 import type { Angle, Dim, Item, PlanData, PlanImage, Rect } from "@/lib/planner/plan";
 import { clamp, cleanStretch } from "@/lib/planner/plan";
 import { DOOR_HEIGHT, doorBox, inDoorWay } from "@/lib/planner/doors";
+import { hitsSlant, slantBox, slantCorners, slantRects } from "@/lib/planner/slants";
 
 /** A vertical (`v`, an x position) or horizontal (`h`, a y position) snapping guide. */
 export type Guide = { v: number } | { h: number };
@@ -158,6 +159,7 @@ export function stacking(plan: PlanData): Stacking {
 export function isHit(plan: PlanData, it: Item, stack: Stacking = stacking(plan)): boolean {
   const b = itemBox(it), mates = groupOf(plan.items, it);
   return plan.walls.some((w) => overlap(b, w))
+    || (plan.slants ?? []).some((s) => hitsSlant(b, s))
     || plan.fixtures.some((f) => overlap(b, f) && !stack.pairs.has(pairKey(it.id, `fixture:${f.id}`)))
     || plan.items.some((o) => !mates.includes(o) && overlap(b, itemBox(o)) && !stack.pairs.has(pairKey(it.id, o.id)));
 }
@@ -184,7 +186,31 @@ const dimRect = (d: Dim): Rect => ({ x: Math.min(d.x1, d.x2), y: Math.min(d.y1, 
 
 /** The flat itself: its walls and fixtures, or the image while nothing is drawn yet. */
 export function flatBox(plan: PlanData): Rect {
-  return bounds(solids(plan)) ?? imageRect(plan) ?? { x: 0, y: 0, w: 600, h: 450 };
+  return bounds([...solids(plan), ...(plan.slants ?? []).map(slantBox)]) ?? imageRect(plan) ?? { x: 0, y: 0, w: 600, h: 450 };
+}
+
+/**
+ * The outline the floor is painted in: the smallest shape without dents around all the walls and fittings.
+ * For a flat of upright walls that is the box around them, as before; with a slanted outer wall it follows that
+ * wall, so no floor is painted in the wedge outside it. Empty when nothing is drawn.
+ */
+export function floorOutline(plan: PlanData): { x: number; y: number }[] {
+  const pts = [
+    ...solids(plan).flatMap((r) => [{ x: r.x, y: r.y }, { x: r.x + r.w, y: r.y }, { x: r.x + r.w, y: r.y + r.h }, { x: r.x, y: r.y + r.h }]),
+    ...(plan.slants ?? []).flatMap((s) => slantCorners(s)),
+  ].sort((a, b) => a.x - b.x || a.y - b.y);
+  if (pts.length < 3) return [];
+  // Andrew's monotone chain: the lower hull left to right, then the upper one back.
+  const turn = (o: { x: number; y: number }, a: { x: number; y: number }, b: { x: number; y: number }) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const half = (list: { x: number; y: number }[]) => {
+    const hull: { x: number; y: number }[] = [];
+    for (const p of list) {
+      while (hull.length >= 2 && turn(hull[hull.length - 2] as { x: number; y: number }, hull[hull.length - 1] as { x: number; y: number }, p) <= 0) hull.pop();
+      hull.push(p);
+    }
+    return hull.slice(0, -1);
+  };
+  return [...half(pts), ...half([...pts].reverse())];
 }
 
 /** Everything that belongs to the drawing: flat, image, measurements and labels. Used for fitting and export. */
@@ -326,6 +352,8 @@ export function rescaleXY(plan: PlanData, fx: number, fy: number, ox: number, oy
     dims: plan.dims.map(line),
     labels: plan.labels.map(point),
     ...(plan.doors ? { doors: plan.doors.map(box) } : {}),
+    // A slanted wall's thickness lies across both directions, so it takes the factor between the two.
+    ...(plan.slants ? { slants: plan.slants.map((s) => ({ ...line(s), t: Math.max(1, round(s.t * Math.sqrt(fx * fy))) })) } : {}),
     // Furniture is the size it is: only its place follows.
     items: plan.items.map(point),
     // The furniture of the variants not being shown stands in the same flat, so it moves the same way.
@@ -383,7 +411,9 @@ const DOORWAY = 150;
  * open), where any figure would mislead.
  */
 export function enclosedArea(plan: PlanData): number | null {
-  const shell: Rect[] = [...plan.walls, ...plan.windows, ...(plan.doors ?? [])], box = bounds(plan.walls);
+  // Slanted walls join the shell as staircases of small boxes, which close it as well as the walls themselves do.
+  const steps = slantRects(plan, 10).map((r) => ({ x: Math.round(r.x), y: Math.round(r.y), w: Math.max(1, Math.round(r.x + r.w) - Math.round(r.x)), h: Math.max(1, Math.round(r.y + r.h) - Math.round(r.y)) }));
+  const shell: Rect[] = [...plan.walls, ...plan.windows, ...(plan.doors ?? []), ...steps], box = bounds([...plan.walls, ...steps]);
   if (!box) return null;
   // Cut the plane along every edge, with a ring of open cells around it all for "outside" to start from.
   const cuts = (vals: number[]) => { const s = [...new Set(vals)].sort((a, b) => a - b); return [(s[0] ?? 0) - 1, ...s, (s[s.length - 1] ?? 0) + 1]; };

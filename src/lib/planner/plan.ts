@@ -3,7 +3,7 @@
  * Everything is in centimetres. The plan image, when there is one, sits at
  * (image.x, image.y) and is image.w × image.h pixels at image.cmPerPx
  * (its height times image.stretch, when the picture's two directions differ in scale).
- * All shapes are axis-aligned rectangles; furniture turns in 90° steps.
+ * All shapes are axis-aligned rectangles, except slanted walls (see Slant); furniture turns in 90° steps.
  */
 
 import type { Fit } from "@/lib/planner/fit";
@@ -25,6 +25,14 @@ export type PlanWindow = Rect & { id: string; sill: number; head: number };
  * the passage but sweeps over no floor.
  */
 export type Door = Rect & { id: string; hinge: "start" | "end"; swing: "neg" | "pos" | "none" };
+/**
+ * A wall that runs at an angle: a straight run from (x1, y1) to (x2, y2), `t` thick, centred on that line and cut
+ * square at both ends. With `window` it is a window lying in such a wall instead, with a sill and head height
+ * like PlanWindow's; like any window it is its own piece of the wall line, between or over wall pieces.
+ * Furniture collides with both. Doors can't be slanted: a doorway in a slanted wall is a gap between two runs.
+ * The geometry is in slants.ts.
+ */
+export type Slant = { id: string; x1: number; y1: number; x2: number; y2: number; t: number; window?: { sill: number; head: number } };
 /** Built-in things furniture can't overlap: kitchen units, wardrobes, fridge. */
 /**
  * `height` is the fitting's own height. `lift` is how far above the floor it starts, for what hangs on
@@ -106,6 +114,8 @@ export type PlanData = {
   windows: PlanWindow[];
   /** Absent in plans drawn before there were doors, where a doorway is only a gap between two walls. */
   doors?: Door[];
+  /** Slanted walls and the windows in them. Absent in a plan with none, as every plan was before they existed. */
+  slants?: Slant[];
   fixtures: Fixture[];
   dims: Dim[];
   labels: Label[];
@@ -194,6 +204,9 @@ export const areaText = (m2: number) => `${m2.toLocaleString("sv-SE", { maximumF
 
 /** PlanData.bearing is a whole number of degrees from 0 to this. */
 export const MAX_BEARING = 359;
+
+/** Slanted walls and slanted windows per plan, together */
+export const MAX_SLANTS = 200;
 
 export const DEFAULT_SILL = 90;
 export const DEFAULT_HEAD = 210;
@@ -308,6 +321,15 @@ export function sanitizePlan(input: unknown): PlanData {
     return base && { ...base, hinge: r.hinge === "end" ? "end" : "start", swing: r.swing === "neg" || r.swing === "pos" ? r.swing : "none" };
   }));
   if (doors.length) plan.doors = doors;
+  const slants = compact(list(src.slants, MAX_SLANTS).map((r): Slant | null => {
+    const rid = id(r.id), x1 = coord(r.x1), y1 = coord(r.y1), x2 = coord(r.x2), y2 = coord(r.y2);
+    if (rid === null || x1 === null || y1 === null || x2 === null || y2 === null || Math.hypot(x2 - x1, y2 - y1) < 1) return null;
+    const t = Math.round(num(r.t, 1, 200, 15) * 10) / 10;
+    if (!isObject(r.window)) return { id: rid, x1, y1, x2, y2, t };
+    const sill = Math.round(num(r.window.sill, 0, 300, DEFAULT_SILL));
+    return { id: rid, x1, y1, x2, y2, t, window: { sill, head: Math.round(num(r.window.head, sill + 1, 400, Math.max(DEFAULT_HEAD, sill + 1))) } };
+  }));
+  if (slants.length) plan.slants = slants;
   plan.fixtures = compact(list(src.fixtures, 100).map((r) => {
     const base = rect(r);
     const lift = Math.round(num(r.lift, 0, 300, 0));

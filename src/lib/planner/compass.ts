@@ -3,8 +3,9 @@
  * PlanData.bearing: the compass bearing of "up" on the plan.
  */
 
-import type { PlanData, PlanWindow, Rect } from "@/lib/planner/plan";
+import type { PlanData, PlanWindow, Rect, Slant } from "@/lib/planner/plan";
 import { bounds } from "@/lib/planner/geometry";
+import { slantBox, slantLength } from "@/lib/planner/slants";
 
 /** The eight compass points as Swedes abbreviate them, clockwise from north. */
 export const COMPASS = ["N", "NO", "O", "SO", "S", "SV", "V", "NV"] as const;
@@ -67,5 +68,26 @@ export function windowFacings(plan: PlanData): Facing[] {
   });
 }
 
+export type SlantFacing = { slant: Slant; point: CompassPoint; /** Where its label goes: just outside the middle of the window */ x: number; y: number };
+
+/**
+ * The same for the windows in slanted walls. A slanted wall is always an outer wall in practice, so its outdoor
+ * side is simply the one facing away from the middle of the flat; the bearing it looks along follows from its angle.
+ */
+export function slantFacings(plan: PlanData): SlantFacing[] {
+  const bearing = plan.bearing, box = bounds([...plan.walls, ...(plan.slants ?? []).map(slantBox)]);
+  if (bearing === undefined || !box) return [];
+  const cx = box.x + box.w / 2, cy = box.y + box.h / 2;
+  return (plan.slants ?? []).filter((s) => s.window).map((slant) => {
+    const len = slantLength(slant) || 1, mx = (slant.x1 + slant.x2) / 2, my = (slant.y1 + slant.y2) / 2;
+    // The normal to the run, turned to point away from the middle of the flat.
+    let nx = -(slant.y2 - slant.y1) / len, ny = (slant.x2 - slant.x1) / len;
+    if (nx * (mx - cx) + ny * (my - cy) < 0) { nx = -nx; ny = -ny; }
+    // Up on the plan is towards smaller y, and bearings turn clockwise from it.
+    const onPlan = (Math.atan2(nx, -ny) * 180) / Math.PI;
+    return { slant, point: compassPoint(bearing + onPlan), x: mx + nx * (slant.t / 2 + 8), y: my + ny * (slant.t / 2 + 8) + 3.5 };
+  });
+}
+
 /** The compass points the flat has windows towards, clockwise from north, each once. */
-export const facedPoints = (facings: Facing[]): CompassPoint[] => COMPASS.filter((p) => facings.some((f) => f.point === p));
+export const facedPoints = (facings: { point: CompassPoint }[]): CompassPoint[] => COMPASS.filter((p) => facings.some((f) => f.point === p));

@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import type { PlanData } from "@/lib/planner/plan";
 import { MAX_BEARING } from "@/lib/planner/plan";
 import { drawingBox } from "@/lib/planner/geometry";
-import { COMPASS, LIGHT, compassPoint, facedPoints, northAngle, windowFacings } from "@/lib/planner/compass";
+import { COMPASS, LIGHT, compassPoint, facedPoints, northAngle, slantFacings, windowFacings } from "@/lib/planner/compass";
 import { inputClass } from "@/components/planner/controls";
 
 /* Everything the planner shows about which way the flat faces: the north arrow and the window labels on the 2D
@@ -35,9 +35,13 @@ export function NorthArrow({ plan }: { plan: PlanData }) {
 
 /** The compass point each window looks towards, written just outside it. */
 export function WindowFacings({ plan }: { plan: PlanData }) {
-  const facings = windowFacings(plan);
-  if (!facings.length) return null;
+  const facings = windowFacings(plan), slanted = slantFacings(plan);
+  if (!facings.length && !slanted.length) return null;
   return <g style={{ pointerEvents: "none" }}>
+    {slanted.map(({ slant, point, x, y }) => (
+      <text key={slant.id} x={x} y={y} textAnchor="middle" fontSize={10} fill={INK} stroke={BACKDROP} strokeWidth={2.5} paintOrder="stroke"
+        style={{ fontWeight: 700 }}>{point}</text>
+    ))}
     {facings.map(({ win, side, point }) => {
       const mx = win.x + win.w / 2, my = win.y + win.h / 2;
       const [x, y, anchor] = side === "up" ? [mx, win.y - 5, "middle"] as const
@@ -99,7 +103,7 @@ const NORTH_IS = ["uppåt", "snett upp åt höger", "åt höger", "snett ned åt
 
 /** Which way the windows look and what light that gives, for owner and visitors alike. Nothing without a bearing or without windows. */
 export function SunInfo({ plan }: { plan: PlanData }) {
-  const points = facedPoints(windowFacings(plan));
+  const points = facedPoints([...windowFacings(plan), ...slantFacings(plan)]);
   if (plan.bearing === undefined) return null;
   if (!points.length) return <p className="text-sm text-gray-600 font-normal">Uppåt på ritningen är {compassPoint(plan.bearing)}.</p>;
   return <p className="text-sm font-normal">
