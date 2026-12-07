@@ -41,26 +41,6 @@ export function SidebarLink(
   );
 }
 
-export function ExternalLink(
-  {
-    href,
-    children,
-    className = "",
-  }: {
-    href: string,
-    children: React.ReactNode
-    className?: string
-  },
-) {
-
-  return (
-    <SidebarLink href={href} className={`${className}`} linkTarget="_blank">
-      {children}
-      <Icon.ExternalLink size={22} strokeWidth={1} color="#222" />
-    </SidebarLink>
-  );
-}
-
 /** Sidebar children are the links shown in the nav */
 export function Sidebar(
   {
@@ -114,6 +94,9 @@ export function Sidebar(
         <nav className="flex flex-col gap-y-3 px-5 text-xl overflow-y-scroll pt-4 pb-6">
           {children}
         </nav>
+
+        {/* Which build this is */}
+        <p className="mt-auto px-5 py-3 text-xs font-mono text-gray-400 select-all" title="Commit">{COMMIT_HASH}</p>
 
         {/* Accessibility */}
         <SheetTitle className="hidden">Menu</SheetTitle>

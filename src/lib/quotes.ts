@@ -3,6 +3,7 @@ import type { Quote } from "@/app/citat/types";
 import type { Prisma, Quote as QuoteRow } from "@/lib/prisma/generated";
 import { prisma } from "@/lib/prisma";
 import type { QuoteFacet } from "@/lib/quote-facets";
+import { lineColors } from "@/lib/chart-colors";
 import type { QuoteSortDirection, QuoteSortValue } from "@/lib/quote-sort";
 import {
   DEFAULT_QUOTE_SORT_DIRECTION,
@@ -99,6 +100,37 @@ export async function getSenderCounts(searchQuery?: string): Promise<QuoteFacet[
   });
 
   return sortFacets(groups.map(group => ({ value: group.sender, count: group._count._all })));
+}
+
+/**
+ * A display colour per minister (by Discord id), from their avatar colour and tuned to
+ * read on white the same way as the lines on /citat/stats.
+ */
+export async function getPersonColors(): Promise<Map<string, string>> {
+  // Stable order by Discord id, so someone without an avatar colour keeps their palette slot
+  const users = await prisma.user.findMany({ select: { id: true, avatarColor: true }, orderBy: { id: "asc" } });
+  const colors = lineColors(users.map(user => user.avatarColor));
+  return new Map(users.flatMap((user, i) => {
+    const color = colors[i];
+    return color ? [[user.id, color] as const] : [];
+  }));
+}
+
+/** Which Discord id each minister's quotee name and sender name belongs to. */
+export async function getPersonIdsByName(): Promise<{ quotees: Map<string, string>; senders: Map<string, string> }> {
+  const [quotees, senders] = await Promise.all([
+    prisma.quote.findMany({
+      where: { quoteeId: { not: null } },
+      distinct: ["quotee"],
+      select: { quotee: true, quoteeId: true },
+    }),
+    prisma.quote.findMany({ distinct: ["sender"], select: { sender: true, authorId: true } }),
+  ]);
+
+  return {
+    quotees: new Map(quotees.flatMap(row => row.quoteeId ? [[row.quotee, row.quoteeId] as const] : [])),
+    senders: new Map(senders.map(row => [row.sender, row.authorId] as const)),
+  };
 }
 
 /** Most quotes first, then alphabetically so the panel keeps a stable order. */

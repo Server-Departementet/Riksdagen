@@ -18,6 +18,11 @@ model User {
   spotifyAccount   SpotifyAccount?
   trackPlayFetches TrackPlayFetch[]
   importQueue      ImportQueueItem[]
+  floorPlans       FloorPlan[]
+  planTraces       PlanTrace[]
+  furnitureSet     FurnitureSet?
+  planComments     PlanComment[]
+  planReactions    PlanReaction[]
 }
 
 // Takeout plays waiting for the server-side import. The import API only
@@ -174,5 +179,100 @@ model QuizVote {
   correct     Boolean
 
   @@id([roundNumber, userId]) // Polls are single choice
+  @@index([userId])
+}
+
+// Flat layouts drawn by ministers on /planlosning. Every minister can read all
+// of them; only the owner writes. `editedAt` is the editing browser's clock: a
+// save is only accepted when it is newer than the stored one, so the latest
+// edit wins when the same plan is open on several devices.
+model FloorPlan {
+  id      String @id // Generated in the browser, so a plan can be created before it reaches the server
+  owner   User   @relation(fields: [ownerId], references: [id])
+  ownerId String
+
+  name     String
+  data     Json // PlanData, see src/lib/planner/plan.ts
+  editedAt DateTime
+
+  /// The cropped plan image the walls are traced from, served by /api/planlosning/[id]/image
+  image     Bytes?  @db.MediumBlob
+  imageType String?
+
+  createdAt DateTime @default(now())
+
+  @@index([ownerId])
+}
+
+// One "trace this floor plan for me" job on /planlosning: a Claude Managed Agents
+// session that measures the plan picture and fills in a FloorPlan. The rows are
+// also what the rate limits are counted from, so they are kept after the job ends.
+model PlanTrace {
+  id      String @id
+  owner   User   @relation(fields: [ownerId], references: [id])
+  ownerId String
+
+  status String // running | done | failed
+  /// The FloorPlan being filled in. No FK: the minister may delete the plan while the job runs.
+  planId String
+  /// The Managed Agents session, once it exists. Lets a job be picked up again after a restart.
+  sessionId String?
+  /// The listing link, if one was given
+  listingUrl String? @db.Text
+
+  /// Tool calls made so far, as a rough progress figure
+  step Int @default(0)
+  /// While running: what the agent last said. Done: its report. Failed: why.
+  note String? @db.Text
+  /// What the session cost at list prices, in US cents
+  costCents Int?
+
+  createdAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@index([ownerId, createdAt])
+  @@index([status])
+}
+
+// "Mina möbler": the furniture a minister owns, kept apart from any plan and
+// unpacked into each of theirs on /planlosning. One row per minister.
+model FurnitureSet {
+  owner   User   @relation(fields: [ownerId], references: [id])
+  ownerId String @id
+
+  items     Json // Item[] without positions, see sanitizeFurniture in src/lib/planner/plan.ts
+  updatedAt DateTime @updatedAt
+}
+
+// Short comments ministers leave on each other's (and their own) plans on
+// /planlosning. Plain text, never edited; the author or the plan's owner may
+// delete one.
+model PlanComment {
+  id Int @id @default(autoincrement())
+  /// The FloorPlan commented on. No FK: plan ids are made in the browser, and deleting a plan
+  /// should not have to know about comments. Rows of plans that are gone are ignored, and swept
+  /// by the comments API whenever someone posts (src/lib/planner/comments-server.ts).
+  planId   String
+  author   User   @relation(fields: [authorId], references: [id])
+  authorId String
+
+  body      String   @db.VarChar(500)
+  createdAt DateTime @default(now())
+
+  @@index([planId, id]) // Listing a plan's comments in order
+  @@index([authorId, createdAt]) // The per-minister rate limit
+}
+
+// A minister's emoji reaction to a plan: at most one each, replaced or removed
+// when they pick again.
+model PlanReaction {
+  planId String // No FK, as for PlanComment
+  user   User   @relation(fields: [userId], references: [id])
+  userId String
+  /// A key from REACTIONS in src/lib/planner/comments.ts ("up", "heart", ...), not the emoji
+  /// itself: utf8mb4_unicode_ci does not tell emoji apart.
+  emoji String @db.VarChar(16)
+
+  @@id([planId, userId])
   @@index([userId])
 }

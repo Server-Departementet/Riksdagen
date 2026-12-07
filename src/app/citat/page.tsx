@@ -1,8 +1,11 @@
-import { getFilteredQuotes, getQuoteeCounts, getSenderCounts } from "@/lib/quotes";
+import type { Metadata } from "next";
+import { getFilteredQuotes, getPersonColors, getPersonIdsByName, getQuoteeCounts, getSenderCounts } from "@/lib/quotes";
+import type { QuoteFacet } from "@/lib/quote-facets";
 import { decodeFacetSelection } from "@/lib/quote-facets";
 import { isMinisterName } from "@/lib/ministers";
 import { FilterPanel } from "@/components/quotes/filter-panel";
-import { ExternalLinkIcon } from "lucide-react";
+import { QuoteList } from "@/components/quotes/quote-list";
+import { ChartNoAxesColumnIcon } from "lucide-react";
 import type {
   QuoteSortDirection,
   QuoteSortValue,
@@ -15,6 +18,10 @@ import {
 
 export const dynamic = "force-dynamic";
 
+export const metadata: Metadata = {
+  title: "Citat",
+};
+
 type FilterParams = {
   quotee?: string | string[]; // Repeated once per selected quotee
   sender?: string | string[]; // Repeated once per selected sender
@@ -23,14 +30,9 @@ type FilterParams = {
   dir?: string;
 };
 
-function isMultiSpeakerQuote(content: string): boolean {
-  const isMultiLine =
-    content.includes("\n")
-    && content.split("\n").every(line => line.trim().startsWith("\"") && line.trim().includes("-"));
-  return isMultiLine;
-}
+const count = new Intl.NumberFormat("sv-SE");
 
-export default async function QuoteStatsPage({
+export default async function QuotesPage({
   searchParams,
 }: {
   searchParams: Promise<FilterParams>;
@@ -53,16 +55,24 @@ export default async function QuoteStatsPage({
 
   const searchQuery = paramQuery?.trim() ? paramQuery.trim() : undefined;
 
-  const [quoteeCounts, senderCounts] = await Promise.all([
+  const [quoteeCounts, senderCounts, personColors, personIds] = await Promise.all([
     getQuoteeCounts(searchQuery),
     getSenderCounts(searchQuery),
+    getPersonColors(),
+    getPersonIdsByName(),
   ]);
 
-  // Both filters start out on the ministers only
+  const colorOfQuotee = (name: string) => personColors.get(personIds.quotees.get(name) ?? "");
+  const colorOfSender = (name: string) => personColors.get(personIds.senders.get(name) ?? "");
+  const quoteeFacets: QuoteFacet[] = quoteeCounts.map(facet => ({ ...facet, color: colorOfQuotee(facet.value) }));
+  const senderFacets: QuoteFacet[] = senderCounts.map(facet => ({ ...facet, color: colorOfSender(facet.value) }));
+
+  // Both filters start out on the ministers only. A quotee is a minister when the
+  // crawler tied the name to a Discord id; a sender is matched on the post holders.
   const {
     selected: selectedQuotees,
     isFiltered: quoteesFiltered,
-  } = decodeFacetSelection(paramQuotees, quoteeCounts, isMinisterName);
+  } = decodeFacetSelection(paramQuotees, quoteeCounts, name => personIds.quotees.has(name));
   const {
     selected: selectedSenders,
     isFiltered: sendersFiltered,
@@ -82,27 +92,49 @@ export default async function QuoteStatsPage({
       sortDirection,
     });
 
+  // Every quote is counted once per quotee, so the facets add up to all quotes the search matches
+  const total = quoteeCounts.reduce((sum, facet) => sum + facet.count, 0);
+
   return <main
     className={`
-      flex flex-col items-center justify-center
-      lg:flex-row lg:items-start
+      flex flex-col items-center
+      lg:flex-row lg:items-start lg:justify-center
 
-      gap-y-6
-      lg:gap-x-6
+      gap-y-4
+      lg:gap-x-10
 
       px-0
     `}
   >
-    <aside className="w-full max-w-sm lg:w-72 lg:max-w-none shrink-0 px-4 flex flex-col gap-y-5">
-      <h1 className="mt-4">Citatstatistik</h1>
-      <a href="/citat/stats" className="global -mt-3">Quizstatistik</a>
+    <aside
+      className={`
+        w-full max-w-3xl shrink-0 px-4 pt-6
+        flex flex-col gap-y-4
+
+        lg:sticky lg:top-(--header-height) lg:w-80 lg:max-h-(--screen-height)
+        lg:overflow-y-auto
+      `}
+    >
+      <div>
+        <h1 className="text-left text-4xl">Citat</h1>
+        <p className="mt-1 text-sm text-muted-foreground font-normal">
+          Allt minnesvärt som sagts och hamnat i citatkanalen.
+        </p>
+        <a
+          href="/citat/stats"
+          className="no-global mt-3 inline-flex items-center gap-x-1.5 rounded-md border px-3 py-1.5 text-sm font-normal transition-colors hover:bg-gray-100"
+        >
+          <ChartNoAxesColumnIcon className="size-4" />
+          Quizstatistik
+        </a>
+      </div>
 
       {/* Keyed on the URL so a soft navigation remounts the panel with the
           server-normalised selection (dropped facets, defaulted sort) */}
       <FilterPanel
         key={JSON.stringify(params)}
-        quotees={quoteeCounts}
-        senders={senderCounts}
+        quotees={quoteeFacets}
+        senders={senderFacets}
         selectedQuotees={selectedQuotees}
         selectedSenders={selectedSenders}
         query={searchQuery}
@@ -111,50 +143,32 @@ export default async function QuoteStatsPage({
       />
     </aside>
 
-    <hr className="lg:hidden w-11/12" />
-
-    <section className="lg:pt-4 pb-16 w-full max-w-4xl px-4 lg:px-0">
-      <p className="opacity-60">
-        {quotes.length} citat
+    <section className="w-full max-w-3xl px-4 pb-16 lg:px-0 lg:pt-6">
+      <p className="text-sm text-muted-foreground font-normal" aria-live="polite">
+        <span className="title-font text-2xl font-semibold text-foreground tabular-nums">
+          {count.format(quotes.length)}
+        </span>
+        {" "}
+        {quotes.length === total ? "citat" : `av ${count.format(total)} citat`}
+        {searchQuery && <> som matchar <span className="font-medium text-foreground">”{searchQuery}”</span></>}
       </p>
 
-      <ul>
-        {quotes.map(q => (
-          <li
-            key={q.id}
-            className="not-first:border-t-2 py-1 ps-3 flex flex-row gap-x-3"
-          >
-            <a
-              href={q.link}
-              className="global w-20 shrink-0"
-              target="_blank"
-              rel="noreferrer"
-            >
-              discord&nbsp;
-              <ExternalLinkIcon className="size-3 inline mb-0.5" />
-            </a>
-            <span className="w-44 shrink-0 tabular-nums">
-              {new Date(q.createdTimestamp).toLocaleString("sv-SE")}
-            </span>
-            <span className="w-32 shrink-0 truncate" title={q.sender}>
-              {q.sender}
-            </span>
-            <div className="flex-1 min-w-0">
-              {isMultiSpeakerQuote(q.body)
-                ? <p className="whitespace-pre-wrap">
-                  {q.body}
-                </p>
-                : <span>
-                  {q.body} - {q.quotee}
-                </span>
-              }
-              {q.context && <p className="text-sm opacity-60 italic whitespace-pre-wrap">
-                {q.context}
-              </p>}
-            </div>
-          </li>
-        ))}
-      </ul>
+      {quotes.length === 0 && <div className="mt-4 rounded-lg border border-dashed px-6 py-10 text-center">
+        <p className="title-font text-xl font-medium">Inga citat här</p>
+        <p className="mt-1 text-sm text-muted-foreground font-normal">
+          {total === 0
+            ? "Sökningen gav inga träffar. Prova ett annat ord."
+            : "Inget matchar urvalet. Välj fler under Citerade eller Skriven av."}
+        </p>
+      </div>}
+
+      {/* Keyed on the URL so a new selection starts over from the top of the list */}
+      <QuoteList
+        key={JSON.stringify(params)}
+        quotes={quotes}
+        colors={Object.fromEntries(personColors)}
+        sortValue={sortValue}
+      />
     </section>
   </main>;
 }
