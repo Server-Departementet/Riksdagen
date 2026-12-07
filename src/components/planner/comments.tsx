@@ -125,9 +125,10 @@ function Comments({ planId }: { planId: string }) {
   const comments = data?.comments ?? [];
   const hidden = Math.max(0, comments.length - COLLAPSED_COUNT);
   const shown = showAll ? comments : comments.slice(hidden);
+  const summary = comments.length ? `${comments.length} st` : "inga än";
 
   return (
-    <Card title={comments.length ? `Kommentarer (${comments.length})` : "Kommentarer"}>
+    <Card title="Kommentarer" fold="comments" defaultOpen={false} summary={summary}>
       <div className="flex gap-1" role="group" aria-label="Reagera på planlösningen">
         {REACTIONS.map(([key, emoji, name]) => {
           const reaction = data?.reactions.find((r) => r.key === key);

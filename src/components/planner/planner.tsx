@@ -22,6 +22,7 @@ import { TraceDialog } from "@/components/planner/trace-dialog";
 import { NorthField, SunInfo } from "@/components/planner/north";
 import { ListingField, ListingInfo } from "@/components/planner/listing";
 import { briefText, listingMeta, today } from "@/lib/planner/listing";
+import { compassPoint } from "@/lib/planner/compass";
 import { DoorFields } from "@/components/planner/door-fields";
 import { FurnitureDialog } from "@/components/planner/furniture-dialog";
 import { IkeaDialog } from "@/components/planner/ikea-dialog";
@@ -31,7 +32,7 @@ import { PlanPresence } from "@/components/planner/presence";
 import { PlanComments } from "@/components/planner/comments";
 import type { TraceOverview, TraceStatus } from "@/lib/planner/tracer/config";
 import { download, fileSlug, picture, planFile, toPng } from "@/components/planner/export";
-import { Card, Check, NumField, Segments, TextField, buttonClass, inputClass, primaryClass } from "@/components/planner/controls";
+import { Card, Check, Menu, NumField, Segments, TextField, buttonClass, inputClass, primaryClass } from "@/components/planner/controls";
 
 /*
  * The flat planner. Every minister can open every plan; only the owner's are
@@ -45,6 +46,9 @@ import { Card, Check, NumField, Segments, TextField, buttonClass, inputClass, pr
  */
 
 type Sync = "loading" | "saved" | "saving" | "offline" | "error";
+/** What the folded "Lägenheten" section says when nothing about the flat is filled in. */
+const FLAT_UNKNOWN = "boarea, väderstreck, annons";
+
 const SYNC_TEXT: Record<Sync, string> = {
   loading: "Hämtar…", saved: "Sparat", saving: "Sparar…",
   offline: "Ingen kontakt med servern – sparat i den här webbläsaren", error: "Kunde inte hämta planlösningen",
@@ -648,6 +652,11 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
   const walls = plan?.walls, windows = plan?.windows, doors = plan?.doors;
   const drawnArea = useMemo(() => (walls && windows ? enclosedArea({ ...emptyPlan(), walls, windows, ...(doors ? { doors } : {}) }) : null), [walls, windows, doors]);
   const drawnText = drawnArea === null ? "" : `Ritad golvyta ca ${areaText(drawnArea / 10_000)}`;
+  // One line each for the folded sections: what is filled in, and what is switched on.
+  const flatSummary = plan
+    ? [plan.area !== undefined && areaText(plan.area), briefText(listingMeta(plan).listing, todayIso, true), plan.bearing !== undefined && `${compassPoint(plan.bearing)} uppåt`].filter(Boolean).join(" · ") || FLAT_UNKNOWN
+    : FLAT_UNKNOWN;
+  const shownSummary = [opts.dims && "mått", opts.gaps && "avstånd", opts.sun && plan?.bearing !== undefined && "väderstreck", opts.passages && "passager", opts.overlay && plan?.image && "ritning"].filter(Boolean).join(", ") || "inget extra";
   const drawnHelp = "Golvet innanför ytterväggarna med nuvarande skala, innerväggar oräknade. Skiljer det sig mycket från boarean stämmer inte skalan.";
   /** Pieces of "Mina möbler" that the open plan, if it is the minister's own, doesn't have yet. */
   const missing = mine && plan ? unpacked(plan, furniture).length : 0;
@@ -679,20 +688,22 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
           <PlanPresence me={me} planId={currentId} metas={metas} onOpen={(id) => void open(id)} />
           <div className="flex flex-wrap gap-2">
             <button type="button" className={primaryClass} onClick={createEmpty}>Ny planlösning</button>
-            <button type="button" className={buttonClass} onClick={() => fileInput.current?.click()}>Importera</button>
             {tracer?.configured && <button type="button" className={buttonClass} disabled={trace?.status === "running"} onClick={() => setTraceDialog(true)}>Rita av med AI</button>}
-            {tracer?.configured && <a href="/planlosning/ai" className="self-center text-sm font-normal text-gray-600 underline">AI-historik</a>}
-            {doc && <button type="button" className={buttonClass} onClick={() => void exportFile()}>Exportera</button>}
-            {doc && meta && mine && <button type="button" className={buttonClass} disabled={copying} title="Ny planlösning med samma ritning, bild och möbler" onClick={() => void copy()}>{copying ? "Kopierar…" : "Skapa en kopia"}</button>}
+            {/* Everything done now and then lives here, so the panel's first screen is the plan itself. */}
+            <Menu label="Mer" items={[
+              { label: "Importera från fil", onPick: () => fileInput.current?.click() },
+              ...(doc ? [{ label: "Exportera till fil", onPick: () => void exportFile() }] : []),
+              ...(doc && meta && mine ? [{ label: copying ? "Kopierar…" : "Skapa en kopia", disabled: copying, title: "Ny planlösning med samma ritning, bild och möbler", onPick: () => void copy() }] : []),
+              ...(plan ? [{ label: "Spara bild (PNG)", onPick: () => void exportPicture("png") }, { label: "Spara bild (SVG)", onPick: () => void exportPicture("svg") }] : []),
+              ...(tracer?.configured ? [{ label: "AI-historik", href: "/planlosning/ai" }] : []),
+              ...(doc && mine ? [{ label: "Ta bort planlösningen", danger: true, onPick: () => void remove() }] : []),
+            ]} />
           </div>
           <input ref={fileInput} type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void importFile(f); }} />
-          {meta && (mine
-            ? <p className="text-sm text-gray-600 font-normal" role="status">{SYNC_TEXT[sync]}</p>
-            : <>
-              <p className="text-sm text-gray-600 font-normal">{meta.ownerName}s planlösning. Du kan titta men inte ändra. Kopiera den för att få en egen att möblera: ritningen och bilden följer med, {meta.ownerName}s möbler gör det inte.</p>
-              {doc && <button type="button" className={`${primaryClass} self-start`} disabled={copying} title="Ny planlösning hos dig med samma ritning och bild, utan möbler" onClick={() => void copy()}>{copying ? "Kopierar…" : "Kopiera till mina"}</button>}
-            </>)}
-          {fit && <p className="text-sm font-normal"><span aria-hidden="true">{FIT_SYMBOL[fit.verdict]} </span>{fitText(fit)}</p>}
+          {meta && !mine && <>
+            <p className="text-sm text-gray-600 font-normal">{meta.ownerName}s planlösning. Du kan titta men inte ändra. Kopiera den för att få en egen att möblera: ritningen och bilden följer med, {meta.ownerName}s möbler gör det inte.</p>
+            {doc && <button type="button" className={`${primaryClass} self-start`} disabled={copying} title="Ny planlösning hos dig med samma ritning och bild, utan möbler" onClick={() => void copy()}>{copying ? "Kopierar…" : "Kopiera till mina"}</button>}
+          </>}
           {trace?.status === "running" && (
             <p className="text-sm font-normal border border-orange-200 bg-orange-50 rounded-md px-2 py-1.5" role="status">
               <span className="font-semibold">AI:n ritar av en planlösning</span> · steg {trace.step}
@@ -702,41 +713,55 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
           {!meta && <p className="text-sm text-gray-600 font-normal">Ingen har ritat någon planlösning än. Skapa en ny, ladda upp planritningen som bild och rita av väggarna.</p>}
         </div>
 
-        {plan?.area !== undefined && !mine && (
-          <p className="text-sm font-normal">Boarea {areaText(plan.area)}{drawnText && <span className="text-gray-600" title={drawnHelp}> · {drawnText.toLowerCase()}</span>}</p>
-        )}
-
-        {plan && !mine && <ListingInfo listing={plan.listing} />}
-
-        {plan && !mine && <SunInfo plan={plan} />}
-
-        {doc && plan && mine && <>
-          <div className="flex gap-2 items-end">
+        {/* The open plan: its name, what you are doing with it, and how it is shown */}
+        {doc && plan && <div className="flex flex-col gap-2">
+          {mine && <TextField label="Namn" value={doc.name} maxLength={MAX_NAME_LENGTH} onStart={() => undefined}
+            onChange={(name) => { const d = docRef.current; if (!d) return; const edited = { ...d, name: cleanName(name), editedAt: stamp(d) }; setDoc({ ...edited, name }); persist(edited); }} />}
+          <p className="flex flex-wrap gap-x-2 text-sm text-gray-600 font-normal">
+            {mine && <span role="status">{SYNC_TEXT[sync]}</span>}
+            {fit && <span><span aria-hidden="true">{FIT_SYMBOL[fit.verdict]} </span>{fitText(fit)}</span>}
+          </p>
+          {mine && <Segments value={mode} options={[["furnish", "Möblera"], ["draw", "Rita planlösning"]]}
+            onChange={(m) => { setMode(m); setTool("select"); setStaticSel(null); setScaleLine(null); setScaleAreas([]); if (m === "draw") setIs3d(false); }} />}
+          <div className="flex gap-2">
             <div className="flex-1 min-w-0">
-              <TextField label="Namn" value={doc.name} maxLength={MAX_NAME_LENGTH} onStart={() => undefined}
-                onChange={(name) => { const d = docRef.current; if (!d) return; const edited = { ...d, name: cleanName(name), editedAt: stamp(d) }; setDoc({ ...edited, name }); persist(edited); }} />
+              <Segments value={is3d ? "3d" : "2d"} options={[["2d", "2D-plan"], ["3d", "3D-vy"]]} onChange={(v) => { setIs3d(v === "3d"); if (v === "3d") { setMode("furnish"); setTool("select"); } }} />
             </div>
-            <button type="button" className={`${buttonClass} text-red-700`} onClick={() => void remove()}>Ta bort</button>
+            {mine && <button type="button" className={buttonClass} title="Ångra (Ctrl+Z)" disabled={!undoable} onClick={undo}>↶ Ångra</button>}
           </div>
-          <div className="flex gap-2 items-end">
-            <div className="w-28 flex-none">
-              <AreaField value={plan.area} onStart={editor.checkpoint}
-                onChange={(area) => { const { area: _old, ...rest } = plan; editor.setPlan(area === undefined ? rest : { ...rest, area }, true); }} />
-            </div>
-            {plan.area !== undefined && drawnText && <p className="text-sm text-gray-600 font-normal pb-1.5" title={drawnHelp}>{drawnText}</p>}
-          </div>
-          <NorthField value={plan.bearing} onStart={editor.checkpoint}
-            onChange={(bearing) => { const { bearing: _old, ...rest } = plan; editor.setPlan(bearing === undefined ? rest : { ...rest, bearing }, true); }} />
-          <SunInfo plan={plan} />
-          <ListingField value={plan.listing} onStart={editor.checkpoint}
-            onChange={(listing) => { const { listing: _old, ...rest } = plan; editor.setPlan(listing === undefined ? rest : { ...rest, listing }, true); }} />
-          <Segments value={mode} options={[["furnish", "Möblera"], ["draw", "Rita planlösning"]]}
-            onChange={(m) => { setMode(m); setTool("select"); setStaticSel(null); setScaleLine(null); setScaleAreas([]); if (m === "draw") setIs3d(false); }} />
-        </>}
+          {is3d && <label className="flex flex-col gap-0.5 text-xs text-gray-600 font-normal">Vägghöjd i 3D: {view3.wallH} cm
+            <input type="range" min={10} max={250} step={10} value={view3.wallH} className="accent-orange-700" onChange={(e) => setView3({ ...view3, wallH: Number(e.target.value) })} />
+          </label>}
+        </div>}
+
+        {/* Facts about the flat: folded away to one line once they are filled in */}
+        {plan && <Card title="Lägenheten" fold="flat" defaultOpen={false} summary={flatSummary}>
+          {mine
+            ? <>
+              <div className="flex gap-2 items-end">
+                <div className="w-28 flex-none">
+                  <AreaField value={plan.area} onStart={editor.checkpoint}
+                    onChange={(area) => { const { area: _old, ...rest } = plan; editor.setPlan(area === undefined ? rest : { ...rest, area }, true); }} />
+                </div>
+                {plan.area !== undefined && drawnText && <p className="text-sm text-gray-600 font-normal pb-1.5" title={drawnHelp}>{drawnText}</p>}
+              </div>
+              <NorthField value={plan.bearing} onStart={editor.checkpoint}
+                onChange={(bearing) => { const { bearing: _old, ...rest } = plan; editor.setPlan(bearing === undefined ? rest : { ...rest, bearing }, true); }} />
+              <SunInfo plan={plan} />
+              <ListingField value={plan.listing} onStart={editor.checkpoint}
+                onChange={(listing) => { const { listing: _old, ...rest } = plan; editor.setPlan(listing === undefined ? rest : { ...rest, listing }, true); }} />
+            </>
+            : <>
+              {plan.area !== undefined && <p className="text-sm font-normal">Boarea {areaText(plan.area)}{drawnText && <span className="text-gray-600" title={drawnHelp}> · {drawnText.toLowerCase()}</span>}</p>}
+              <ListingInfo listing={plan.listing} />
+              <SunInfo plan={plan} />
+              {flatSummary === FLAT_UNKNOWN && <p className="text-sm text-gray-600 font-normal">Inget ifyllt än.</p>}
+            </>}
+        </Card>}
 
         {/* Drawing the flat itself */}
         {plan && drawing && <>
-          <Card title="Planritning">
+          <Card title="Planritning" fold="image" summary={plan.image ? (plan.image.calibrated ? "bild med skala" : "bild utan skala") : "ingen bild"}>
             <p className="text-sm text-gray-600 font-normal">
               {plan.image
                 ? (plan.image.calibrated ? "Bilden ligger under ritningen. Rita av den med verktygen nedan." : "Sätt skalan så att måtten stämmer med verkligheten.")
@@ -758,7 +783,7 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
           </Card>
 
           <Card title="Rita">
-            <Segments value={tool} options={TOOLS} onChange={(t) => { setTool(t); setScaleLine(null); setScaleAreas([]); if (t !== "select") setStaticSel(null); }} />
+            <Segments grid value={tool} options={TOOLS} onChange={(t) => { setTool(t); setScaleLine(null); setScaleAreas([]); if (t !== "select") setStaticSel(null); }} />
             <p className="text-sm text-gray-600 font-normal">{TOOL_HELP[tool]}</p>
             <p className="text-xs text-gray-500 font-normal">Flytta vyn utan att byta verktyg: dra med mitten- eller högerknappen, eller håll Mellanslag och dra.</p>
           </Card>
@@ -881,7 +906,7 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
             <Check label="Välj flera (tryck lägger till eller tar bort)" checked={opts.multi} onChange={(multi) => setOpts({ ...opts, multi })} />
           </Card>
 
-          <Card title="Möbler">
+          <Card title="Möbler" fold="items" summary={plan.items.length ? `${plan.items.length} st` : "inga än"}>
             <VariantPicker key={currentId} plan={plan} editable={mine} onShow={showVariant} onStart={editor.checkpoint} onRename={(next) => editor.setPlan(next, true)} />
             {plan.items.length === 0 && <p className="text-sm text-gray-600 font-normal">Inga möbler än.</p>}
             <ul className="flex flex-col gap-0.5">
@@ -919,11 +944,7 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
           </Card>
         </>}
 
-        {plan && <Card title="Visa">
-          <Segments value={is3d ? "3d" : "2d"} options={[["2d", "2D-plan"], ["3d", "3D-vy"]]} onChange={(v) => { setIs3d(v === "3d"); if (v === "3d") { setMode("furnish"); setTool("select"); } }} />
-          {is3d && <label className="flex flex-col gap-0.5 text-xs text-gray-600 font-normal">Vägghöjd i 3D: {view3.wallH} cm
-            <input type="range" min={10} max={250} step={10} value={view3.wallH} className="accent-orange-700" onChange={(e) => setView3({ ...view3, wallH: Number(e.target.value) })} />
-          </label>}
+        {plan && <Card title="Visa" fold="view" defaultOpen={false} summary={shownSummary}>
           {mine && <Check label="Fäst mot väggar och möbler" checked={opts.snap} onChange={(snap) => setOpts({ ...opts, snap })} />}
           <Check label="Visa mått" checked={opts.dims} onChange={(dims) => setOpts({ ...opts, dims })} />
           <Check label="Visa avstånd runt markerad möbel" checked={opts.gaps} onChange={(gaps) => setOpts({ ...opts, gaps })} />
@@ -933,25 +954,20 @@ export function Planner({ me, plans, initialPlanId }: { me: { id: string; name: 
             <Check label="Visa planritningen ovanpå" checked={opts.overlay} onChange={(overlay) => setOpts({ ...opts, overlay })} />
             {opts.overlay && <OpacitySlider value={opts.overlayOpacity} onChange={(v) => setOpts({ ...opts, overlayOpacity: v })} />}
           </>}
-          <div className="flex flex-wrap gap-2">
-            {mine && <button type="button" className={buttonClass} title="Ångra (Ctrl+Z)" disabled={!undoable} onClick={undo}>↶ Ångra</button>}
-            <button type="button" className={buttonClass} onClick={() => void exportPicture("png")}>Spara PNG</button>
-            <button type="button" className={buttonClass} onClick={() => void exportPicture("svg")}>Spara SVG</button>
-          </div>
         </Card>}
 
         {plan && <PlanComments planId={currentId} />}
 
-        {plan && mine && <p className="text-xs text-gray-500 font-normal leading-relaxed max-md:hidden">
-          Dra möbler för att flytta · dra i tom yta, eller med mitten-/högerknappen, för att panorera · scrolla eller nyp för att zooma<br />
-          Shift-klick väljer flera · G grupperar · U delar upp<br />
-          R vrider · D kopierar · Del tar bort · piltangenter flyttar 1 cm (Shift 10)<br />
-          Alt medan du drar: fäster inte · Ctrl+Z ångrar<br />
-          Röd streckad ram = överlappar en vägg, fast inredning eller en annan möbel.<br />
-          Brun streckad ram = blockerar en dörr: står i öppningen eller där dörren slår upp.<br />
-          Mattor (högst 3 cm höga) står allt annat ovanpå. Möbler som överlappar till minst hälften staplas: den mindre hamnar ovanpå, eller under ett bord om den är en stol eller nästan lika hög som bordet.
-          Stämmer det inte går det att ställa in för varje möbel under Markerat, liksom en egen höjd över golvet för sådant som sitter på väggen.
-        </p>}
+        {plan && mine && <div className="max-md:hidden"><Card title="Hjälp" fold="help" defaultOpen={false} summary="tangenter och regler">
+          <ul className="text-xs text-gray-600 font-normal leading-relaxed flex flex-col gap-1.5">
+            <li>Dra möbler för att flytta. Dra i tom yta, eller med mitten- eller högerknappen, för att panorera. Scrolla eller nyp för att zooma.</li>
+            <li>Shift-klick väljer flera · G grupperar · U delar upp · R vrider · D kopierar · Del tar bort · piltangenter flyttar 1 cm (Shift 10) · Ctrl+Z ångrar · Alt medan du drar: fäster inte.</li>
+            <li>Röd streckad ram: överlappar en vägg, fast inredning eller en annan möbel.</li>
+            <li>Brun streckad ram: blockerar en dörr, står i öppningen eller där dörren slår upp.</li>
+            <li>Mattor (högst 3 cm höga) står allt annat ovanpå. Möbler som överlappar till minst hälften staplas: den mindre hamnar ovanpå, eller under ett bord om den är en stol eller nästan lika hög som bordet.
+              Stämmer det inte går det att ställa in för varje möbel under Markerat, liksom en egen höjd över golvet för sådant som sitter på väggen.</li>
+          </ul>
+        </Card></div>}
       </aside>
 
       <div className="relative min-w-0 min-h-0 max-md:order-1">
