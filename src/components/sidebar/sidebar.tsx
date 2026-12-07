@@ -41,26 +41,6 @@ export function SidebarLink(
   );
 }
 
-export function ExternalLink(
-  {
-    href,
-    children,
-    className = "",
-  }: {
-    href: string,
-    children: React.ReactNode
-    className?: string
-  },
-) {
-
-  return (
-    <SidebarLink href={href} className={`${className}`} linkTarget="_blank">
-      {children}
-      <Icon.ExternalLink size={22} strokeWidth={1} color="#222" />
-    </SidebarLink>
-  );
-}
-
 /** Sidebar children are the links shown in the nav */
 export function Sidebar(
   {

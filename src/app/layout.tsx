@@ -6,7 +6,7 @@ import Link from "next/link";
 import { SessionProvider } from "@/components/session-provider";
 import { LoginButton } from "@/components/login-button";
 import { auth } from "@/lib/auth";
-import { ExternalLink, Sidebar, SidebarLink } from "@/components/sidebar/sidebar";
+import { Sidebar, SidebarLink } from "@/components/sidebar/sidebar";
 import { Toaster } from "@/components/ui/sonner";
 import { ProtectedLink } from "@/components/sidebar/sidebar-protected";
 import { parseJson } from "@/lib/json";
@@ -94,11 +94,9 @@ export default async function RootLayout({ children }: {
               <SidebarLink href="/">Hem</SidebarLink>
               <SidebarLink href="/ministrar">Våra ministrar</SidebarLink>
               <SidebarLink href="/statsskick">Statsskick</SidebarLink>
-              <ProtectedLink href="/spotify" role="minister">Spotify-Statistik</ProtectedLink>
-              <ProtectedLink href="/citat" role="minister">Citat-Statistik</ProtectedLink>
+              <ProtectedLink href="/spotify" role="minister">Spotify</ProtectedLink>
+              <ProtectedLink href="/citat" role="minister">Citat</ProtectedLink>
               <ProtectedLink href="/planlosning" role="minister">Planlösningar</ProtectedLink>
-              <ExternalLink href="https://fil.riksdagen.net/">Fil-Departementet</ExternalLink>
-              <ExternalLink href="https://vr.venastrom.se/">Venas Radio</ExternalLink>
             </Sidebar>
           </div>
         </header>
