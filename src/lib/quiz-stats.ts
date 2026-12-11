@@ -1,6 +1,6 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
-import { lineColors } from "@/lib/chart-colors";
+import { lineColors, SERIES_COLORS } from "@/lib/chart-colors";
 
 /*
  * Citat quiz statistics for /citat/stats. The rounds and votes are copied in by the
@@ -56,6 +56,18 @@ export type QuoteFlow = {
   left: number;
   /** Over the last 30 days. */
   recent: { added: number; quizzed: number };
+  /** The same flow split by who said the quote; non-ministers share one group. */
+  people: PersonFlow[];
+};
+
+export type PersonFlow = {
+  key: string; // Discord id, or "others"
+  name: string;
+  color: string;
+  months: FlowMonth[];
+  left: number;
+  added: number;
+  quizzed: number;
 };
 
 /*
@@ -177,9 +189,10 @@ const monthOf = (date: Date) => stockholmMonth.format(date).slice(0, 7); // "202
 
 /** Monthly quote inflow against quiz outflow, from the month of the first round to now. */
 export async function getQuoteFlow(now = new Date()): Promise<QuoteFlow> {
-  const [quotes, rounds] = await Promise.all([
+  const [quotes, rounds, users] = await Promise.all([
     prisma.quote.findMany({ select: { id: true, createdTimestamp: true, quoteeId: true, quoteeKey: true } }),
-    prisma.quizRound.findMany({ select: { quoteId: true, postedAt: true }, orderBy: { postedAt: "asc" } }),
+    prisma.quizRound.findMany({ select: { quoteId: true, postedAt: true, kind: true, correctAnswer: true }, orderBy: { postedAt: "asc" } }),
+    prisma.user.findMany({ select: { id: true, name: true, avatarColor: true }, orderBy: { id: "asc" } }),
   ]);
 
   const keyCounts = new Map<string, number>();
@@ -189,15 +202,73 @@ export async function getQuoteFlow(now = new Date()): Promise<QuoteFlow> {
   const quizzable = quotes.filter(q => q.quoteeId
     || (q.quoteeKey && !EXCLUDED_QUOTEE_KEYS.has(q.quoteeKey) && (keyCounts.get(q.quoteeKey) ?? 0) >= EXTERNAL_MIN_QUOTES));
   const quizzableIds = new Set(quizzable.map(q => q.id));
-  const createdAt = (q: { createdTimestamp: bigint }) => new Date(Number(q.createdTimestamp));
 
   const firstRound = rounds[0];
-  if (!firstRound) return { months: [], left: quizzable.length, recent: { added: 0, quizzed: 0 } };
+  if (!firstRound) return { months: [], left: quizzable.length, recent: { added: 0, quizzed: 0 }, people: [] };
 
   const currentMonth = monthOf(now);
   const months: string[] = [];
   for (let m = monthOf(firstRound.postedAt); m <= currentMonth; m = nextMonth(m)) months.push(m);
 
+  // Who each quote and round belongs to: a minister by Discord id, everyone else shares one group
+  const personOf = (quote: { quoteeId: string | null }) => quote.quoteeId ?? OTHERS_KEY;
+  const quoteById = new Map(quotes.map(q => [q.id, q]));
+  const ministerIdByAnswer = new Map<string, string>();
+  for (const r of rounds) {
+    const quoteeId = quoteById.get(r.quoteId)?.quoteeId;
+    if (quoteeId && r.correctAnswer) ministerIdByAnswer.set(r.correctAnswer, quoteeId);
+  }
+  // A deleted quote's round still counts for whoever was the right answer
+  const roundPerson = (r: (typeof rounds)[number]) => {
+    const quote = quoteById.get(r.quoteId);
+    if (quote) return personOf(quote);
+    return (r.kind === "minister" && r.correctAnswer && ministerIdByAnswer.get(r.correctAnswer)) || OTHERS_KEY;
+  };
+
+  const since = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+  const total = monthlyFlow(months, currentMonth, quizzable, rounds, quizzableIds);
+
+  const personIds = [...new Set([...quizzable.map(personOf), ...rounds.map(roundPerson)])];
+  const userById = new Map(users.map(u => [u.id, u]));
+  const colors = lineColors(users.map(u => u.avatarColor));
+  const colorOf = new Map(users.map((u, i) => [u.id, colors[i] ?? SERIES_COLORS[0]]));
+  const people: PersonFlow[] = personIds.map(id => {
+    const flow = monthlyFlow(months, currentMonth, quizzable.filter(q => personOf(q) === id), rounds.filter(r => roundPerson(r) === id), quizzableIds);
+    return {
+      key: id,
+      name: id === OTHERS_KEY ? OTHERS_LABEL : userById.get(id)?.name ?? id,
+      color: id === OTHERS_KEY ? "#898781" : colorOf.get(id) ?? SERIES_COLORS[0] ?? "#2a78d6",
+      months: flow.months,
+      left: flow.left,
+      added: flow.months.reduce((sum, m) => sum + m.added, 0),
+      quizzed: flow.months.reduce((sum, m) => sum + m.quizzed, 0),
+    };
+  })
+    // The busiest first; the shared group of non-ministers last
+    .sort((a, b) => Number(a.key === OTHERS_KEY) - Number(b.key === OTHERS_KEY) || b.added + b.quizzed - (a.added + a.quizzed));
+
+  return {
+    months: total.months,
+    left: total.left,
+    recent: {
+      added: quizzable.filter(q => createdAt(q).getTime() >= since).length,
+      quizzed: rounds.filter(r => r.postedAt.getTime() >= since).length,
+    },
+    people,
+  };
+}
+
+const OTHERS_KEY = "others";
+const createdAt = (q: { createdTimestamp: bigint }) => new Date(Number(q.createdTimestamp));
+
+/** Quotes in and rounds out per month, and the backlog of quizzable quotes not yet asked about. */
+function monthlyFlow(
+  months: string[],
+  currentMonth: string,
+  quizzable: { id: string; createdTimestamp: bigint }[],
+  rounds: { quoteId: string; postedAt: Date }[],
+  quizzableIds: Set<string>,
+): { months: FlowMonth[]; left: number } {
   const added = new Map<string, number>();
   for (const q of quizzable) {
     const m = monthOf(createdAt(q));
@@ -213,7 +284,7 @@ export async function getQuoteFlow(now = new Date()): Promise<QuoteFlow> {
   const firstMonth = months[0] ?? currentMonth;
   let left = quizzable.filter(q => monthOf(createdAt(q)) < firstMonth).length;
   const used = new Set<string>();
-  const result: FlowMonth[] = months.map(month => {
+  const result = months.map(month => {
     left += added.get(month) ?? 0;
     for (const r of rounds) {
       if (monthOf(r.postedAt) === month && quizzableIds.has(r.quoteId) && !used.has(r.quoteId)) {
@@ -223,16 +294,7 @@ export async function getQuoteFlow(now = new Date()): Promise<QuoteFlow> {
     }
     return { month, added: added.get(month) ?? 0, quizzed: quizzed.get(month) ?? 0, left, partial: month === currentMonth };
   });
-
-  const since = now.getTime() - 30 * 24 * 60 * 60 * 1000;
-  return {
-    months: result,
-    left,
-    recent: {
-      added: quizzable.filter(q => createdAt(q).getTime() >= since).length,
-      quizzed: rounds.filter(r => r.postedAt.getTime() >= since).length,
-    },
-  };
+  return { months: result, left };
 }
 
 function nextMonth(month: string): string {

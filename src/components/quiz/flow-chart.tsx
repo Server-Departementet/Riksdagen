@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import type { FlowMonth } from "@/lib/quiz-stats";
 import { niceStep, useWidth } from "./progress-chart";
 
-const HEIGHT = 260;
+const DEFAULT_HEIGHT = 260;
 const MARGIN = { top: 12, right: 8, bottom: 28, left: 40 };
 const MONTHS = ["jan", "feb", "mar", "apr", "maj", "jun", "jul", "aug", "sep", "okt", "nov", "dec"];
 // Up is quotes coming in, down is quotes the quiz used up: position carries the sign,
@@ -20,14 +20,25 @@ const monthLabel = (month: string, long = false) => {
   return long ? `${name} ${year}` : name;
 };
 
-export function FlowChart({ months }: { months: FlowMonth[] }) {
+/**
+ * Monthly bars, new quotes up and quizzed ones down. `scale` lets several charts share one
+ * y axis (so small multiples compare by height); `compact` drops the legend.
+ */
+export function FlowChart({ months, height = DEFAULT_HEIGHT, scale, compact = false, label = "Nya citat och quizzade citat per månad" }: {
+  months: FlowMonth[];
+  height?: number;
+  scale?: { maxUp: number; maxDown: number };
+  compact?: boolean;
+  label?: string;
+}) {
+  const HEIGHT = height;
   const [hovered, setHovered] = useState<number | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const width = useWidth(containerRef);
 
-  const maxUp = Math.max(1, ...months.map(m => m.added));
-  const maxDown = Math.max(1, ...months.map(m => m.quizzed));
-  const step = niceStep(Math.max(maxUp, maxDown) / 3);
+  const maxUp = Math.max(1, scale?.maxUp ?? 0, ...months.map(m => m.added));
+  const maxDown = Math.max(1, scale?.maxDown ?? 0, ...months.map(m => m.quizzed));
+  const step = niceStep(Math.max(maxUp, maxDown) / (compact ? 2 : 3));
   const yMax = step * Math.ceil(maxUp / step);
   const yMin = -step * Math.ceil(maxDown / step);
 
@@ -37,12 +48,14 @@ export function FlowChart({ months }: { months: FlowMonth[] }) {
   const barW = Math.max(4, Math.min(40, slot * 0.6));
   const cx = (i: number) => MARGIN.left + slot * (i + 0.5);
   const y = (v: number) => MARGIN.top + ((yMax - v) / (yMax - yMin)) * innerH;
+  // Skip month labels when they would crowd each other
+  const labelEvery = Math.max(1, Math.ceil(28 / Math.max(1, slot)));
   const ticks = Array.from({ length: Math.round((yMax - yMin) / step) + 1 }, (_, i) => yMin + i * step);
 
   const active = hovered === null ? null : months[hovered];
 
   return <div className="flex flex-col gap-y-3">
-    <ul className="flex flex-row flex-wrap gap-x-4 gap-y-1 text-sm">
+    {!compact && <ul className="flex flex-row flex-wrap gap-x-4 gap-y-1 text-sm">
       <li className="flex flex-row items-center gap-x-1.5">
         <span className="inline-block size-3 rounded-sm" style={{ backgroundColor: ADDED_COLOR }} />
         Nya citat
@@ -55,14 +68,14 @@ export function FlowChart({ months }: { months: FlowMonth[] }) {
         <span className="inline-block w-4 h-0.5 rounded-full" style={{ backgroundColor: NET_COLOR }} />
         Netto
       </li>
-    </ul>
+    </ul>}
 
     <div ref={containerRef} className="relative w-full">
       {width > 0 && <svg
         width={width}
         height={HEIGHT}
         role="img"
-        aria-label="Nya citat och quizzade citat per månad"
+        aria-label={label}
         onPointerLeave={() => setHovered(null)}
         className="touch-none select-none"
       >
@@ -83,9 +96,9 @@ export function FlowChart({ months }: { months: FlowMonth[] }) {
             {m.added > 0 && <path d={roundedBar(x0, y(0) - 1, barW, y(0) - 1 - y(m.added), "up")} fill={ADDED_COLOR} />}
             {m.quizzed > 0 && <path d={roundedBar(x0, y(0) + 1, barW, y(-m.quizzed) - y(0) - 1, "down")} fill={QUIZZED_COLOR} />}
             <line x1={x0 - 3} x2={x0 + barW + 3} y1={y(net)} y2={y(net)} stroke={NET_COLOR} strokeWidth={2} strokeLinecap="round" />
-            <text x={cx(i)} y={HEIGHT - 8} textAnchor="middle" fontSize={11} fill="#898781">
+            {(months.length - 1 - i) % labelEvery === 0 && <text x={cx(i)} y={HEIGHT - 8} textAnchor="middle" fontSize={11} fill="#898781">
               {monthLabel(m.month)}
-            </text>
+            </text>}
           </g>;
         })}
 

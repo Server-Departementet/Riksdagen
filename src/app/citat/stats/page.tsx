@@ -23,6 +23,12 @@ export default async function QuizStatsPage() {
   const [stats, flow] = await Promise.all([getQuizStats(), getQuoteFlow()]);
   const recentNet = flow.recent.added - flow.recent.quizzed;
   const colorOf = new Map(stats.series.map(s => [s.userId, s.color]));
+  // One y scale for every person's chart, so their bars compare by height
+  const peopleMonths = flow.people.flatMap(p => p.months);
+  const peopleScale = {
+    maxUp: Math.max(1, ...peopleMonths.map(m => m.added)),
+    maxDown: Math.max(1, ...peopleMonths.map(m => m.quizzed)),
+  };
 
   return <main className="flex flex-col items-center px-4 pb-16">
     <div className="w-full max-w-4xl flex flex-col gap-y-8">
@@ -84,6 +90,35 @@ export default async function QuizStatsPage() {
                 : " Vi skriver minst lika många som vi hinner quizza."}
             </p>
           </section>
+
+          {flow.people.length > 0 && <section className="flex flex-col gap-y-2">
+            <h3>Per person</h3>
+            <p className="text-sm opacity-60">
+              Samma sak uppdelat på vem som sa citatet, på samma skala. Övriga personer delar en ruta.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-4">
+              {flow.people.map(person => (
+                <div key={person.key} className="flex flex-col gap-y-1">
+                  <div className="flex flex-row items-baseline justify-between gap-x-3 text-sm">
+                    <span className="flex flex-row items-center gap-x-2 font-semibold truncate">
+                      <span className="inline-block w-4 h-0.5 rounded-full shrink-0" style={{ backgroundColor: person.color }} />
+                      {person.name}
+                    </span>
+                    <span className="tabular-nums whitespace-nowrap opacity-60">
+                      {signed(person.added)} in · {signed(-person.quizzed)} ut · {person.left} kvar
+                    </span>
+                  </div>
+                  <FlowChart
+                    months={person.months}
+                    height={150}
+                    scale={peopleScale}
+                    compact
+                    label={`Nya och quizzade citat av ${person.name} per månad`}
+                  />
+                </div>
+              ))}
+            </div>
+          </section>}
 
           <section className="flex flex-col gap-y-2">
             <h2>Topplista</h2>
